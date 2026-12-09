@@ -324,15 +324,21 @@ run of columns with the same open rows."
     (dolist (vs (sort order (function (lambda (a b) (> (aref *vs-depth* a) (aref *vs-depth* b))))))
       (draw-vissprite vs))))
 
+(defconst *weapon-above-center* 98
+  "R_DrawPSprite's BASEYCENTER less WEAPONTOP, 68 of Doom's rows, in view rows.")
+
 (defcompiled draw-weapon ()
   "The pistol at the bottom of the view and, for 7 tics after a shot
 (S_PISTOLFLASH), its muzzle flash, placed as R_DrawPSprite places them
-on Doom's view (scaled 1.2 across, 1.43 down)."
+on Doom's view (scaled 1.2 across, 1.44 down): its top row is
+*WEAPON-ABOVE-CENTER* rows above the view's centre, less the picture's
+top offset, so a taller view shows more of the pistol, as Doom's full
+screen does."
   (dolist (figure (if (plusp *flash-tics*)
                       (list (aref *weapon-figures* 1) (aref *weapon-figures* 0))
                       (list (aref *weapon-figures* 0))))
     (let* ((image (* figure *scale-count*))
-           (left (* *pixel* (- 1 (aref *image-left* image)))) (top (- 22 (aref *image-top* image)))
+           (left (* *pixel* (- 1 (aref *image-left* image)))) (top (- *center-y* *weapon-above-center* (aref *image-top* image)))
            (right (min (+ left (* *pixel* (aref *image-width* image)) -1) (1- *screen-width*)))
            (r1 (min (+ top (aref *image-height* image) -1) (1- *view-height*))))
       (if (and (<= (max left 0) right) (<= (max top 0) r1))
@@ -349,13 +355,18 @@ on Doom's view (scaled 1.2 across, 1.43 down)."
 ;;; background holds the frame and the labels; the numbers, the arms'
 ;;; digits and the face are drawn over it at the fields' places. Only
 ;;; what changed is drawn again: a field's box is cleared to the
-;;; background and the field drawn over it. Kills, and on death how to
-;;; start again, are a text line under the bar.
+;;; background and the field drawn over it. A white rule above the view
+;;; and one under the bar frame the two; the kills are a text line
+;;; centred under the lower rule. On death, how to start again is a
+;;; message at the view's top left, where Doom shows its messages.
 (defvar *status-drawn* nil "True while the whole bar is on the play window.")
 (defvar *st-ammo* -1) (defvar *st-health* -1) (defvar *st-face-shown* -1)
-(defvar *st-kills* -1) (defvar *st-dead* nil)
+(defvar *st-kills* -1)
 
 (defmacro bar-top () `(+ *view-top* (* *view-height* *pixel*)))
+(defconst *frame-gap* 4 "The frame's rules are the 4th screen row above the view and the 4th under the bar.")
+(defconst *kills-gap* 8 "Screen rows between the lower rule and the kills line.")
+(defmacro kills-top () `(+ (bar-top) *bar-height* *frame-gap* *kills-gap*))
 
 (defun status-box (x y w h)
   "Clear the box of W by H pixels at X, Y of the bar to the background,
@@ -395,9 +406,16 @@ here (only the pistol, no armor, no other ammo), and mark the changing
 ones unknown so SHOW-STATUS draws them."
   (let ((win *play-window*) (top (bar-top)))
     (tv:prepare-sheet (win)
-      (sys:%draw-rectangle *bar-width* (+ *bar-height* 32) *view-left* top tv:alu-ior win))
+      ;; The bar, the lower rule and the kills line, cleared to black.
+      (sys:%draw-rectangle *bar-width* (- (+ (kills-top) (tv:sheet-line-height win)) top)
+                           *view-left* top tv:alu-ior win))
     (send win ':bitblt tv:alu-andca *bar-width* *bar-height*
-          (aref *status-image* *st-bar*) 0 0 *view-left* top))
+          (aref *status-image* *st-bar*) 0 0 *view-left* top)
+    ;; The frame: a rule above the view, when there is room, and one under the bar.
+    (tv:prepare-sheet (win)
+      (if (>= *view-top* *frame-gap*)
+          (sys:%draw-rectangle *bar-width* 1 *view-left* (- *view-top* *frame-gap*) tv:alu-andca win))
+      (sys:%draw-rectangle *bar-width* 1 *view-left* (+ top *bar-height* *frame-gap* -1) tv:alu-andca win)))
   ;; Weapons 2 to 7: owned bright (the pistol), the rest dim.
   (dotimes (i 6)
     (status-picture (if (zerop i) (+ *st-small* 2) (+ *st-dim* i 2))
@@ -408,7 +426,7 @@ ones unknown so SHOW-STATUS draws them."
     (dotimes (i 4)
       (status-number 0 3 *st-small* (+ *sf-current* i))
       (status-number (nth i most) 3 *st-small* (+ *sf-most* i))))
-  (setq *status-drawn* t *st-ammo* -1 *st-health* -1 *st-face-shown* -1 *st-kills* -1 *st-dead* nil))
+  (setq *status-drawn* t *st-ammo* -1 *st-health* -1 *st-face-shown* -1 *st-kills* -1))
 
 (defun status-face (health)
   "The face for HEALTH: ST_calcPainOffset's five levels, looking ahead,
@@ -417,7 +435,7 @@ or dead."
 
 (defcompiled show-status ()
   "Draw what changed on the status bar since the last frame, and the
-kills line under it."
+kills line under it, centred."
   (unless *status-drawn* (status-draw-all))
   (let ((ammo *p-ammo*) (health (max *p-health* 0)))
     (unless (= ammo *st-ammo*)
@@ -433,10 +451,19 @@ kills line under it."
             (status-box x y (aref *st-width* *st-face-shown*) (aref *st-height* *st-face-shown*)))
         (setq *st-face-shown* face)
         (status-picture face x y))))
-  (unless (and (= *st-kills* *kills*) (eq *st-dead* *p-dead*))
-    (setq *st-kills* *kills* *st-dead* *p-dead*)
-    (let ((w *play-window*))
-      (send w ':set-cursorpos *view-left* (+ (bar-top) *bar-height* 12))
+  (unless (= *st-kills* *kills*)
+    (setq *st-kills* *kills*)
+    (let* ((w *play-window*) (text (format nil "KILLS ~D OF ~D" *kills* *monster-total*))
+           (x (+ *view-left* (truncate (- *bar-width* (* (string-length text) (tv:sheet-char-width w))) 2))))
+      (send w ':set-cursorpos 0 (kills-top))
       (send w ':clear-eol)
-      (format w "KILLS ~D OF ~D" *kills* *monster-total*)
-      (when *p-dead* (format w "    YOU DIED: press E to start again")))))
+      (send w ':set-cursorpos (max x 0) (kills-top))
+      (princ text w))))
+
+(defcompiled draw-message ()
+  "On death, write how to start again white into the view buffer at its
+top left, where Doom shows its messages (HU_MSGX, HU_MSGY: the screen's
+corner), inset 2 screen pixels."
+  (when *p-dead*
+    (send *buffer* ':set-cursorpos 2 2)
+    (princ "YOU DIED: PRESS E TO START AGAIN" *buffer*)))

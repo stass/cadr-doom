@@ -130,8 +130,14 @@ lower wall). Floors and ceilings stay black. Between two sectors open
 to the sky the ceilings count as one (Doom's sky hack), so no upper wall
 stands in the sky; the converter marks those sectors (`*sector-sky*`).
 
-The view is Doom's 320 by 200 scaled by 1.2 and drawn 2 screen pixels
-a view pixel: 768 by 480, the screen's width. The walls are worked out
+The view is Doom's full-screen 320 by 200 (its view with the status bar
+hidden) scaled by 1.2 and drawn 2 screen pixels a view pixel: 768 by
+576, the screen's width; the status bar goes under it rather than over
+its last 32 rows. The projection is the same as for Doom's 320 by 168
+view over the bar, so the taller view shows more above and below
+(a vertical field of view of 64 degrees instead of 55), as Doom's full
+screen does, and the pistol sits that much lower, showing more of
+itself. The walls are worked out
 in 256 columns of 3 screen pixels (rows stay 2 pixels high); a finer
 384 columns of 2 pixels look much the same but cost a third more column
 work (see "What drawing costs"). An edge is a line two screen pixels
@@ -140,6 +146,22 @@ a thing is placed to the screen pixel and clipped by the columns it
 touches. The view is drawn into a buffer and copied to the play window, a black window over
 the whole screen that also takes the keys; Q puts it away and gives the
 screen and the keys back to the Listener.
+
+The screen is 768 by 963 pixels. The view and the bar, 668 rows
+together, are centred on the main screen (the 939 rows above the
+who-line), with a white rule 4 rows above the view and one 4 rows
+under the bar, so they read as one framed picture; the kills are a text
+line centred under the lower rule. On death, how to start again is
+written at the view's top left, where Doom shows its messages. During
+play the who-line (the clock, the user and the process state at the
+foot of the screen) is stopped with `TV:INHIBIT-WHO-LINE` and blacked
+out; however play ends, `doom-play`'s `unwind-protect` puts the flag
+back as it found it and redraws the who-line. Only a warm boot during
+play skips that; `(setq tv:inhibit-who-line nil)` then starts it again. Two marks it does not control stay: the disk and
+run lights, which the microcode and the scheduler write straight into
+the screen memory at row 895 (each a 32-pixel dash, near the middle),
+flash in the black under the kills line while the disk or a process
+is busy.
 
 Things are drawn from Freedoom's sprites. `tools/wad2sprites` reads the
 picture each thing type of the map shows standing (the front view) and,
@@ -196,8 +218,8 @@ and most). The face follows health in Doom's five steps
 (`ST_calcPainOffset`), looking ahead; it does not look around, grin or
 wince. Only what changed is drawn again: a field's box is cleared to the
 background and the field drawn over it, so a frame where nothing
-changes costs a few comparisons. The kills, and on death how to start
-again, are a text line under the bar.
+changes costs a few comparisons. The kills are a text line under the
+bar, drawn when they change.
 
 ### What differs from Doom
 
@@ -240,7 +262,16 @@ with its things and the pistol (`doom-view-frames`, everything loaded):
 | | Microinstructions | At 10 times a CADR |
 | --- | --- | --- |
 | the column work of 384 columns as first written | 7 129 000 | 7.8 frames a second |
-| as below, 256 columns | 4 949 000 | 11.2 frames a second |
+| as below, 256 columns, 240 rows | 4 855 000 | 11.5 frames a second |
+| 288 rows (Doom's full-screen view) | 4 925 000 | 11.3 frames a second |
+| 300 rows, for comparison | 4 939 000 | 11.3 frames a second |
+
+The three last rows were measured together, on the map and sprite
+files of one conversion; an earlier conversion gave 4 949 000 for the
+240 rows. A row more costs about 1 500 microinstructions: clearing and
+copying the buffer grow with its area, and only the nearest floor and
+ceiling edges reach the extra rows, so the column work hardly grows.
+The 48 rows of Doom's full screen cost 1.4%.
 
 That misses the 13 frames a second aimed at (4.3 million); at a CADR's
 speed a frame takes 0.9 s. The steps, on the start view without things
@@ -331,13 +362,13 @@ kilobytes.
 
 | Check | Player ended at | |
 | --- | --- | --- |
-| walk: W, A, W from the start | (-123, 290) | |
+| walk: W, A, W from the start | (54, 284) | |
 | wall: W from (-416, 256) facing north | (-416, 432) | stopped by the wall at y = 448 (16 units of radius); stepped up onto a 16-unit ledge on the way |
 | closed: W from (496, 712) facing the door at x = 544 | (528, 712) | stopped by the closed door |
 | open: E, then wait, from there | (496, 712) | the door's ceiling up at -12 |
-| door: E, wait, W | (615, 712) | through the door into the room beyond |
-| fight: F held 6 million boundaries from (560, 240) facing 27 degrees | (540, 238) | a zombieman dead (41 bullets left); the player, shot, at 86 health |
-| hurt: stand 10 million boundaries there | (503, 233) | the zombiemen woke, came and shot: 59 health left after 304 tics |
+| door: E, wait, W | (622, 712) | through the door into the room beyond |
+| fight: F held 6 million boundaries from (560, 240) facing 27 degrees | (523, 234) | a zombieman dead (40 bullets left); the player, shot, at 74 health |
+| hurt: stand 10 million boundaries there | (477, 227) | the zombiemen woke, came and shot: 35 health left after 344 tics |
 
 A frame takes more than the 8 tics a frame may run, so in these
 deterministic runs the game goes at about half the clock's pace; the

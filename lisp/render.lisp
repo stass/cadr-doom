@@ -30,18 +30,22 @@
   "Define NAME and compile it at load time."
   `(progn (defun ,name ,args ,@body) (compile ',name)))
 
-;;; The view: Doom's 320x200 screen scaled by 1.2 to 768x480 screen
-;;; pixels, with its 90 degree field of view, drawn in 256 columns of
-;;; *COLUMN-WIDTH* screen pixels and 240 rows of *PIXEL*. Doom's pixels
+;;; The view: Doom's full-screen 320x200 view (as with the status bar
+;;; hidden) scaled by 1.2 to 768x576 screen pixels, with its 90 degree
+;;; field of view, drawn in 256 columns of *COLUMN-WIDTH* screen pixels
+;;; and 288 rows of *PIXEL*; the status bar goes under it, not over it.
+;;; The projection does not depend on the height: a taller view shows
+;;; more above and below, as Doom's full screen shows more than its
+;;; 320x168 view over the bar. Doom's pixels
 ;;; were 1.2 times taller than wide on a 4:3 monitor; the CADR's are
 ;;; square, so heights scale by 1.2 more. Rows and sprites keep the
 ;;; finer 384-column grid's size (a picture pixel 1.2 rows high and 2.4
 ;;; screen pixels wide at the nearest size); only the walls' columns
 ;;; are coarser, which takes a third of the column work away.
 (defconst *view-width* 256 "Columns.")
-(defconst *view-height* 240 "Rows.")
+(defconst *view-height* 288 "Rows.")
 (defconst *center-x* 128)
-(defconst *center-y* 120)
+(defconst *center-y* (// *view-height* 2))
 (defconst *focal-x* 128)
 (defconst *focal-y* 230)
 (defconst *column-width* 3 "Screen pixels across a column.")
@@ -673,6 +677,21 @@ viewer into the view buffer."
     (tv:prepare-sheet (w)
       (sys:%draw-rectangle (tv:sheet-inside-width w) (tv:sheet-inside-height w) 0 0 tv:alu-ior w))))
 
+(defun who-line-hide ()
+  "Stop the who-line's updates (TV:INHIBIT-WHO-LINE) and black it out, so
+play has the whole screen. WHO-LINE-RESTORE undoes it."
+  (setq tv:inhibit-who-line t)
+  (let ((w tv:who-line-screen))
+    (tv:prepare-sheet (w)
+      (sys:%draw-rectangle (tv:sheet-width w) (tv:sheet-height w) 0 0 tv:alu-ior w))))
+
+(defun who-line-restore (inhibited)
+  "Put TV:INHIBIT-WHO-LINE back to INHIBITED, its value before
+WHO-LINE-HIDE, and redraw all of the who-line."
+  (setq tv:inhibit-who-line inhibited)
+  (tv:who-line-clobbered)
+  (tv:who-line-update))
+
 (defun play-screen-off ()
   "Put the play window away and give the screen and keys back to the
 Listener, cleared."
@@ -799,6 +818,8 @@ play window up."
                                      ':borders nil ':label nil ':blinker-p nil
                                      ':save-bits t ':deexposed-typeout-action ':permit)))
   (setq *buffer-array* (tv:sheet-bit-array *buffer*))
+  ;; Messages written into the view (DRAW-MESSAGE) are white on black.
+  (send *buffer* ':set-char-aluf tv:alu-andca)
   (or *play-window*
       (setq *play-window* (tv:make-window 'tv:window ':superior tv:main-screen
                                           ':left 0 ':top 0

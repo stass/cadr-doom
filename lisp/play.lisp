@@ -71,6 +71,7 @@ order (P_Ticker: players, then thinkers)."
     (setq quit (drain-input))
     (render-view)
     (draw-overlay)
+    (draw-message)
     (show-view)
     (show-status)
     (let ((forward (cond ((key-down #/w) *forward-move*) ((key-down #/s) (- *forward-move*)) (t 0)))
@@ -115,19 +116,23 @@ the player at the start with Doom's health and bullets."
 
 (defun doom-play (&optional x y degrees)
   "Play the loaded map from player 1's start, or from (X,Y) facing
-DEGREES, until Q, on the play window over the whole screen; then give
-the screen back to the Listener."
+DEGREES, until Q, on the play window over the whole screen with the
+who-line blacked out; then give the screen back to the Listener."
   (play-setup x y degrees)
   ;; Keys typed while setting up do not act on the first frame.
   (send *play-window* ':clear-input)
   ;; However play ends, even by an error or an abort, the Listener gets
-  ;; the screen back.
-  (unwind-protect
-      (let ((start (time:microsecond-time)))
-        (setq *play-frames* (play-loop)
-              *play-time* (- (time:microsecond-time) start))
-        (drain-input))
-    (play-screen-off))
+  ;; the screen and the who-line back.
+  (let ((inhibited tv:inhibit-who-line))
+    (unwind-protect
+        (unwind-protect
+            (let ((start (time:microsecond-time)))
+              (who-line-hide)
+              (setq *play-frames* (play-loop)
+                    *play-time* (- (time:microsecond-time) start))
+              (drain-input))
+          (play-screen-off))
+      (who-line-restore inhibited)))
   *play-frames*)
 
 (defun doom-play-report ()

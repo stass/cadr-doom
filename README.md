@@ -148,7 +148,9 @@ when they see the player, chase and attack; the pistol fires with F
 (not Ctrl: the page does not promise Ctrl reaches the guest as a held
 key, and a letter is polled like the movement keys). Doom's status
 bar under the view shows ammo, health, arms, the face and the ammo
-table, and a line under it the kills; walking over health and
+table, and a line centred under it the kills; the who-line at the
+foot of the screen is blacked out during play and comes back on Q.
+Walking over health and
 bullets picks them up. At 0 health the view sinks and E starts the
 level again. The player
 moves at Doom's walking speed, with its acceleration and friction: the
