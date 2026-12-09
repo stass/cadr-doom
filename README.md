@@ -8,6 +8,8 @@ translation of id Software's Doom renderer (BSP walk, wall columns,
 sprite clipping) into Lisp; the levels and the pictures of monsters,
 items and the pistol come from [Freedoom](https://github.com/freedoom/freedoom).
 
+![Animated play in Freedoom's E1M1: two zombiemen come down the corridor, the pistol fires and one of them falls](docs/images/play.gif)
+
 ![A fight in Freedoom's E1M1: two zombiemen in a corridor, the pistol, and the status bar](docs/images/e1m1-fight.avif)
 
 ![The title screen with Doom's main menu: New Game, Options, Read This!, Quit Game](docs/images/menu.avif)
