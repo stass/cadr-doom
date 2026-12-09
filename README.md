@@ -179,6 +179,11 @@ On the webcadr page (it starts at the Listener, logged in):
    the screen: the view, black with white edges, and the status bar
    under it.
 
+`tools/web-bundle MAP SPR OUTDIR` gathers the same files, `doom.lisp`,
+the files it loads, `NOTICE` and `COPYING`, into OUTDIR; a webcadr
+build given that directory as `LM_DOOM` offers Doom under Demos, where
+one click uploads the files and types the `load`.
+
 Headless, `tools/check-play MAP/e1m1.map` (with `e1m1.spr` beside it) plays seven key scripts under
 `run-on-lispm`: a walk from the start (hold W, turn left with A, hold W
 again), walking into the start room's north wall, walking into the

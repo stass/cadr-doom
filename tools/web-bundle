@@ -1,0 +1,56 @@
+#!/usr/bin/env ruby
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+# frozen_string_literal: true
+
+# usage: web-bundle MAP SPR OUTDIR
+#
+# Writes into OUTDIR the files the webcadr page needs to play Doom with
+# one click: lisp/doom.lisp, every file it loads from OZ: /upload/ (the
+# .lisp files from lisp/, the map and sprite files from MAP and SPR, as
+# tools/wad2map and tools/wad2sprites made them with --notice), and
+# NOTICE and COPYING. The list comes from doom.lisp itself, so the bundle
+# holds exactly what (load "OZ: //upload//doom.lisp") reads. MAP and SPR
+# must carry Freedoom's notice, since the page serves them. OUTDIR must
+# be new or empty, so that it holds nothing else for the page to serve.
+
+require "fileutils"
+
+USAGE = "usage: web-bundle MAP SPR OUTDIR"
+ROOT = File.expand_path("..", __dir__)
+ENTRY = "doom.lisp"
+FREEDOOM_NOTICE = "Contributors to the Freedoom project."
+
+# The file names doom.lisp reads from OZ: /upload/, outside comments.
+def uploads(source) =
+  source.lines.reject { _1.lstrip.start_with?(";") }
+        .flat_map { _1.scan(%r{"OZ: //upload//([A-Za-z0-9.-]+)"}).flatten }
+        .uniq
+
+def fail_with(message) = abort("web-bundle: #{message}")
+
+abort USAGE unless ARGV.size == 3
+map, spr, out = ARGV
+data = { File.extname(map) => map, File.extname(spr) => spr }
+fail_with("MAP must be a .map file and SPR a .spr file") unless data.keys.sort == %w[.map .spr]
+data.each_value do |path|
+  fail_with("#{path}: no such file") unless File.file?(path)
+  fail_with("#{path} lacks Freedoom's notice (convert it with --notice)") unless File.read(path, 4096).include?(FREEDOOM_NOTICE)
+end
+
+
+names = uploads(File.read(File.join(ROOT, "lisp", ENTRY)))
+sources = names.to_h do |name|
+  path = data[File.extname(name)] || File.join(ROOT, "lisp", name)
+  fail_with("#{ENTRY} loads #{name}, which is not in lisp/") unless File.file?(path)
+  [name, path]
+end
+fail_with("#{ENTRY} loads no #{data.keys.join(' or ')} file") unless (data.values - sources.values).empty?
+
+fail_with("#{out} is not empty") if File.directory?(out) && !Dir.empty?(out)
+FileUtils.mkdir_p(out)
+files = sources.merge(ENTRY => File.join(ROOT, "lisp", ENTRY),
+                      "NOTICE" => File.join(ROOT, "NOTICE"),
+                      "COPYING" => File.join(ROOT, "COPYING"))
+files.each { |name, path| FileUtils.cp(path, File.join(out, name)) }
+puts files.keys.join(" ")
