@@ -1,0 +1,32 @@
+lispm-doom: a wireframe Doom for the MIT CADR Lisp Machine
+
+Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+
+This program is free software; you can redistribute it and/or modify it
+under the terms of the GNU General Public License version 2 as published
+by the Free Software Foundation. See COPYING.
+
+The renderer and game logic are a translation into Zetalisp of id
+Software's Doom source code:
+
+  DOOM, Copyright (C) 1993-1996 id Software, Inc.
+  https://github.com/id-Software/DOOM (linuxdoom-1.10)
+
+id Software released that source under the GNU General Public License,
+version 2 (the repository's LICENSE.TXT and README.TXT). The repository
+grants no "or any later version" option, and the headers of its source
+files still carry the earlier DOOM Source Code License text, which the GPL
+release superseded. This program is therefore distributed under GPL
+version 2 only.
+
+The levels come from Freedoom (https://github.com/freedoom/freedoom),
+copyright the Contributors to the Freedoom project, used under its
+BSD-3-Clause licence. Freedoom data converted for this program carries
+Freedoom's copyright notice and licence text (Freedoom's COPYING.adoc)
+with it. No id Software game data (doom.wad, doom2.wad) is used or
+needed.
+
+The program runs on the MIT Lisp Machine System 100 (Zetalisp), here
+inside the webcadr emulator (https://github.com/stass/webcadr). It calls
+the system's window and drawing functions; it contains no System 100
+code.

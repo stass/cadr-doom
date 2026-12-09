@@ -1,0 +1,128 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# Runs a Lisp file on the emulated CADR, headless, and saves the screen.
+# See usage() below and README.md.
+
+set -eu
+
+WEBCADR=${WEBCADR:-/Users/stas/projects/lispm-unkernel}
+SCRATCH=${DOOM_SCRATCH:-/Volumes/Optaine/lispm/doom}
+LM=$WEBCADR/build/native/lm
+PROM=$WEBCADR/tests/fixtures/100/microload/promh.mcr
+STATE=$WEBCADR/build/web/assets/listener-sys-100-0.state
+PACK=$WEBCADR/build/web/assets/sys-100-0.lmpk
+DISK=$SCRATCH/disk-sys-100-0.img
+DISK_GZ=${DISK_GZ:-/Volumes/Optaine/lispm/sources/disk-sys-100-0.img.gz}
+TOOLS=$(cd "$(dirname "$0")" && pwd)
+
+usage() {
+  cat >&2 <<'EOF'
+usage: run-on-lispm [options] FILE.lisp [FORM]
+
+Starts the machine from the idle-Listener state image, types
+  (login 'lispm)
+  (load "OZ: //upload//FILE.lisp")
+  FORM
+into the Listener, runs on, and writes the screen as PNG. FILE.lisp is
+offered to the guest as OZ: /upload/FILE.lisp. A FORM that ends in
+(sys:%halt) stops the machine as soon as it is done.
+
+Options:
+  -b N        boundaries (macroinstructions) to run after the typing
+              ends (default 20000000)
+  -o OUT.png  also copy the screen to OUT.png
+  -u FILE     offer FILE to the guest too (repeatable)
+  -k DIR      an extra event directive after FORM, as tools/events.mjs
+              takes them, e.g. -k @wait=500000 -k @hold=W,2000000
+              (repeatable; no newline inside one)
+  -g N        boundaries between typed key events (default 20000)
+  -t TIME     the file server's clock, 'YYYY-MM-DD HH:MM:SS'
+              (default '1984-06-01 12:00:00')
+
+Each run gets a fresh directory under $DOOM_SCRATCH/runs (default
+/Volumes/Optaine/lispm/doom/runs) holding events, screen.pbm,
+screen.png, lm.out and download/ (the files the guest wrote to
+OZ: /download/NAME). Its path is printed last.
+EOF
+  exit 2
+}
+
+run_boundaries=20000000
+out=
+gap=20000
+start_time='1984-06-01 12:00:00'
+uploads=
+extra=
+nl='
+'
+while getopts b:o:u:k:g:t: opt; do
+  case $opt in
+    b) run_boundaries=$OPTARG ;;
+    o) out=$OPTARG ;;
+    u) uploads="$uploads$OPTARG$nl" ;;
+    k) extra="$extra$OPTARG$nl" ;;
+    g) gap=$OPTARG ;;
+    t) start_time=$OPTARG ;;
+    *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+file=$1
+form=${2:-}
+[ -f "$file" ] || { echo "run-on-lispm: no file $file" >&2; exit 1; }
+
+mkdir -p "$SCRATCH/runs"
+if [ ! -f "$DISK" ]; then
+  gunzip -c "$DISK_GZ" > "$DISK.$$"
+  mv "$DISK.$$" "$DISK"
+fi
+
+run=$(mktemp -d "$SCRATCH/runs/run.XXXXXX")
+mkdir "$run/download"
+
+# The state image stands at boundary icount; events go after it.
+icount=$("$LM" state "$STATE" | awk '$1 == "icount" { print $2 }')
+start=$((icount + 1 + gap))
+
+# In the traditional readtable / escapes inside strings: // is one /.
+name=$(basename "$file")
+set -- "(login 'lispm)$nl" "(load \"OZ: //upload//$name\")$nl"
+[ -n "$form" ] && set -- "$@" "$form$nl"
+# -k and -u values are newline-separated lists; split on newlines only,
+# with globbing off.
+old_ifs=$IFS
+set -f
+IFS=$nl
+for directive in $extra; do set -- "$@" "$directive"; done
+IFS=$old_ifs
+node "$TOOLS/events.mjs" "$start" "$gap" "$@" > "$run/events" 2> "$run/events.out" || {
+  cat "$run/events.out" >&2
+  echo "run-on-lispm: could not write the event log; see $run" >&2
+  exit 1
+}
+last=$(awk '$1 ~ /^[0-9]+$/ { b = $1 } END { print b }' "$run/events")
+stop=$((last + run_boundaries))
+
+set -- --load-state "$STATE" --peer-pack "$PACK" --start-time "$start_time" \
+  --download-dir "$run/download" --events "$run/events" \
+  --boundaries "$stop" --screen "$run/screen.pbm" --upload "$file"
+IFS=$nl
+for upload in $uploads; do set -- "$@" --upload "$upload"; done
+IFS=$old_ifs
+set +f
+
+# lm exits non-zero when the machine halts; (sys:%halt) is how a form ends
+# a run early, so a halt is success.
+"$LM" boot "$@" "$PROM" "$DISK" > "$run/lm.out" 2>&1 ||
+  grep -q '^stop HALT' "$run/lm.out" || {
+  cat "$run/lm.out" >&2
+  echo "run-on-lispm: lm failed; see $run" >&2
+  exit 1
+}
+sips -s format png "$run/screen.pbm" --out "$run/screen.png" > /dev/null
+[ -n "$out" ] && cp "$run/screen.png" "$out"
+cat "$run/lm.out"
+echo "$run"
