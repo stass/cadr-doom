@@ -166,21 +166,38 @@ drawn.
 
 The pistol (and for 7 tics after a shot its flash) is drawn last, at
 the bottom of the view where `R_DrawPSprite` puts it on Doom's view.
-Under the view is Doom's status bar (`st_stuff.c`) as outlines, from
-Freedoom's pictures (`STBAR`, the big red digits `STTNUM0` to `9` and
-`STTPRCNT`, the small yellow and grey digits `STYSNUM` and `STGNUM`, the
-arms panel `STARMS`, and the faces `STFST01` to `STFST41` and
-`STFDEAD0`), which `tools/wad2sprites` converts at the view's first size
-(1.2 across, 1.44 down: 384 by 46 view pixels, 768 by 92 on the
-screen) and adds to the sprite file. The fields stand where Doom puts
-them: AMMO, HEALTH, ARMS (the pistol owned, in yellow), the face,
-ARMOR, and the ammo table (bullets, shells, rockets, cells: current and
-most). The face follows health in Doom's five steps
+Under the view is Doom's status bar (`st_stuff.c`), 768 by 92 screen
+pixels, drawn by `tools/status_bar.rb` rather than converted from
+Freedoom's `STBAR` and digits, whose pixel art does not survive being
+turned into outlines at this size: the edges come out lumpy, and the
+small digits and the labels unreadable. The converter draws it at the
+screen's own pixels, one bit each, and adds it to the sprite file:
+
+* a background with what never changes: a 2-pixel rule along the top,
+  dividers between the panels (AMMO, HEALTH, ARMS, the face, ARMOR,
+  the keys and the ammo table, at Doom's places scaled to the width),
+  the labels, the percent signs, the arms' boxes and key slots, and
+  the ammo table's names and slashes;
+* big digits, each the outline of a union of cells on an 8 by 12 grid
+  of 4-pixel cells, 2 pixels wide, so every stroke is clean by
+  construction (32 by 48 pixels, 35 apart);
+* small digits and letters from a 5 by 7 font at twice size, and a dim
+  copy of digits 2 to 7 (every other pixel) for the arms not owned;
+* the faces, the only pictures taken from Freedoom (`STFST01` to
+  `STFST41` and `STFDEAD0`): scaled 2.8 times to fill their panel,
+  centred across and placed down by their top offsets, their brightness stretched over the faces'
+  range and ordered-dithered (Bayer 4 by 4), their silhouette outlined.
+
+It also writes where each field goes (`*ST-FIELD-X*`, `*ST-FIELD-Y*`),
+so the guest's numbers land where the background leaves room for them.
+The fields show AMMO, HEALTH, ARMS (the pistol owned, bright),
+ARMOR, and the ammo table (bullets, shells, rockets, cells: current
+and most). The face follows health in Doom's five steps
 (`ST_calcPainOffset`), looking ahead; it does not look around, grin or
-wince. Only what changed is drawn again: a field's box is cleared to
-the bar's own outline and the field drawn over it, so a frame where
-nothing changes costs a few comparisons. The kills, and on death how to
-start again, are a text line under the bar.
+wince. Only what changed is drawn again: a field's box is cleared to the
+background and the field drawn over it, so a frame where nothing
+changes costs a few comparisons. The kills, and on death how to start
+again, are a text line under the bar.
 
 ### What differs from Doom
 

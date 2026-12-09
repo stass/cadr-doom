@@ -23,25 +23,32 @@
 (defvar *scale-count*) (defvar *sprite-type*) (defvar *sprite-figure*) (defvar *sprite-dead*)
 (defvar *weapon-figures*) (defvar *image-width*) (defvar *image-height*) (defvar *image-left*)
 (defvar *image-top*) (defvar *image-start*) (defvar *image-bits*)
-(defvar *st-width*) (defvar *st-height*) (defvar *st-left*) (defvar *st-top*)
-(defvar *st-start*) (defvar *st-bits*)
+(defvar *st-width*) (defvar *st-height*) (defvar *st-start*) (defvar *st-bits*)
+(defvar *st-field-x*) (defvar *st-field-y*)
 
 (defconst *sprite-tables*
   '(*scale-count* *sprite-type* *sprite-figure* *sprite-dead* *weapon-figures*
     *image-width* *image-height* *image-left* *image-top* *image-start* *image-bits*
-    *st-width* *st-height* *st-left* *st-top* *st-start* *st-bits*))
+    *st-width* *st-height* *st-start* *st-bits* *st-field-x* *st-field-y*))
 
-;;; The status bar's pictures (tools/sprites.rb STATUS_PICTURES), by
-;;; index: the bar, the big digits 0 to 9, the percent sign, the small
-;;; yellow digits 0 to 9, the grey digits 2 to 7 (STGNUMn is at
-;;; *ST-GREY* + n), the arms panel, the face at pain levels 0 to 4, and
-;;; dead. The bar is *BAR-WIDTH* by *BAR-HEIGHT* view pixels: Doom's 320
-;;; by 32 scaled as the view.
-(defconst *st-bar* 0) (defconst *st-big* 1) (defconst *st-percent* 11) (defconst *st-small* 12)
-(defconst *st-grey* 20) (defconst *st-arms* 28) (defconst *st-face* 29) (defconst *st-dead-face* 34)
-(defconst *status-count* 35)
-(defconst *bar-width* 384) (defconst *bar-height* 46)
-(defvar *status-image* nil "Per status picture, its outline as a bit array of screen pixels.")
+;;; The status bar's pictures (tools/status_bar.rb), by index: the
+;;; background, the big digits 0 to 9, the small digits 0 to 9, the dim
+;;; small digits 2 to 7 (digit n at *ST-DIM* + n), the face at pain
+;;; levels 0 to 4, and dead. One bit is a screen pixel; the background is
+;;; *BAR-WIDTH* by *BAR-HEIGHT*, the width of the view.
+(defconst *st-bar* 0) (defconst *st-big* 1) (defconst *st-small* 11) (defconst *st-dim* 19)
+(defconst *st-face* 27) (defconst *st-dead-face* 32)
+(defconst *status-count* 33)
+(defconst *bar-width* *screen-width*) (defconst *bar-height* *status-height*)
+;;; Where each field is drawn in the bar (*ST-FIELD-X*, *ST-FIELD-Y*), by
+;;; index: the big AMMO, HEALTH and ARMOR numbers by their right edge and
+;;; top, the face by its corner, the arms' digits 2 to 7 by their corner,
+;;; and the ammo table's current and most numbers (bullets, shells,
+;;; rockets, cells) by their right edge and top.
+(defconst *sf-ammo* 0) (defconst *sf-health* 1) (defconst *sf-armor* 2) (defconst *sf-face* 3)
+(defconst *sf-arms* 4) (defconst *sf-current* 10) (defconst *sf-most* 14)
+(defconst *field-count* 18)
+(defvar *status-image* nil "Per status picture, its bit array.")
 
 ;;; Per image (figure * *SCALE-COUNT* + size): its outline and mask as
 ;;; bit arrays of screen pixels, each view pixel *PIXEL* square.
@@ -64,24 +71,25 @@ the screen's does: BITBLT wants the column dimension a multiple of 32."
   (not (= (array-dimension-n 1 (tv:sheet-screen-array tv:main-screen))
           (tv:sheet-width tv:main-screen))))
 
-(defcompiled expand-image (bits start width height rows-first)
+(defcompiled expand-image (bits start width height rows-first factor)
   "The bit array of the picture whose WIDTH x HEIGHT rows of bits start at
-START in BITS (*IMAGE-BITS* or *ST-BITS*), each pixel *PIXEL*
-square; ROWS-FIRST says which subscript comes first (ROWS-FIRST-P)."
+START in BITS (*IMAGE-BITS* or *ST-BITS*), each pixel FACTOR screen
+pixels square; ROWS-FIRST says which subscript comes first (ROWS-FIRST-P)."
   (let* ((words (truncate (+ width 15) 16))
-         (columns (* 32 (truncate (+ (* 2 width) 31) 32)))
-         (array (make-array (if rows-first (list (* 2 height) columns) (list columns (* 2 height)))
+         (columns (* 32 (truncate (+ (* factor width) 31) 32)))
+         (array (make-array (if rows-first (list (* factor height) columns) (list columns (* factor height)))
                             ':type 'art-1b)))
     (dotimes (y height)
-      (dotimes (x width)
-        (unless (zerop (logand (aref bits (+ start (* y words) (ash x -4)))
-                               (ash 1 (- 15 (logand x 15)))))
-          (let ((h (* 2 x)) (v (* 2 y)))
-            (if rows-first
-                (progn (aset 1 array v h) (aset 1 array v (1+ h))
-                       (aset 1 array (1+ v) h) (aset 1 array (1+ v) (1+ h)))
-                (progn (aset 1 array h v) (aset 1 array (1+ h) v)
-                       (aset 1 array h (1+ v)) (aset 1 array (1+ h) (1+ v))))))))
+      (dotimes (k words)
+        (let ((word (aref bits (+ start (* y words) k))))
+          (unless (zerop word)                ; most of the bar's background is
+            (dotimes (b 16)                   ; empty: skip a word at a time
+              (let ((x (+ (* 16 k) b)))
+                (unless (or (>= x width) (zerop (logand word (ash 1 (- 15 b)))))
+                  (dotimes (i factor)
+                    (dotimes (j factor)
+                      (let ((h (+ (* factor x) i)) (v (+ (* factor y) j)))
+                        (if rows-first (aset 1 array v h) (aset 1 array h v))))))))))))
     array))
 
 (defconst *max-images* 1024)
@@ -125,16 +133,16 @@ sizes. Signal an error otherwise."
   (check-status-tables (nthcdr 11 tables)))
 
 (defun check-status-tables (tables)
-  "Check the status bar's tables (*ST-WIDTH* to *ST-BITS*): a
-picture each of *STATUS-COUNT*, the bar *BAR-WIDTH* by *BAR-HEIGHT*, the
-others no larger, and each picture's bits following the last's to the
-end. Signal an error otherwise."
-  (let ((widths (nth 0 tables)) (heights (nth 1 tables)) (starts (nth 4 tables))
-        (bits (nth 5 tables)))
+  "Check the status bar's tables (*ST-WIDTH* to *ST-FIELD-Y*): a picture
+each of *STATUS-COUNT*, the background *BAR-WIDTH* by *BAR-HEIGHT*, the
+others no larger, each picture's bits following the last's to the end,
+and *FIELD-COUNT* fields inside the bar. Signal an error otherwise."
+  (let ((widths (nth 0 tables)) (heights (nth 1 tables)) (starts (nth 2 tables))
+        (bits (nth 3 tables)) (xs (nth 4 tables)) (ys (nth 5 tables)))
     (unless (and (= (array-length widths) *status-count*)
-                 (= (array-length heights) *status-count*) (= (array-length (nth 2 tables)) *status-count*)
-                 (= (array-length (nth 3 tables)) *status-count*) (= (array-length starts) *status-count*)
-                 (= (aref widths *st-bar*) *bar-width*) (= (aref heights *st-bar*) *bar-height*))
+                 (= (array-length heights) *status-count*) (= (array-length starts) *status-count*)
+                 (= (aref widths *st-bar*) *bar-width*) (= (aref heights *st-bar*) *bar-height*)
+                 (= (array-length xs) *field-count*) (= (array-length ys) *field-count*))
       (ferror nil "Sprite file: bad status bar tables"))
     (do ((i 0 (1+ i)) (next 0)) ((>= i *status-count*)
                                  (unless (= next (array-length bits))
@@ -142,7 +150,11 @@ end. Signal an error otherwise."
       (let ((w (aref widths i)) (h (aref heights i)))
         (unless (and (> w 0) (<= w *bar-width*) (> h 0) (<= h *bar-height*) (= (aref starts i) next))
           (ferror nil "Sprite file: status picture ~D out of range" i))
-        (setq next (+ next (* h (truncate (+ w 15) 16))))))))
+        (setq next (+ next (* h (truncate (+ w 15) 16))))))
+    (dotimes (i *field-count*)
+      (unless (and (>= (aref xs i) 0) (<= (aref xs i) *bar-width*)
+                   (>= (aref ys i) 0) (< (aref ys i) *bar-height*))
+        (ferror nil "Sprite file: status field ~D out of the bar" i)))))
 
 (defun sprites-load (file)
   "Load the sprite FILE written by tools/wad2sprites: read every table,
@@ -169,13 +181,13 @@ loaded before; the walk then draws things."
           *type-figure* (make-array 4096) *type-dead* (make-array 4096))
     (dotimes (i n)
       (let* ((w (aref *image-width* i)) (h (aref *image-height* i)) (start (aref *image-start* i)))
-        (aset (expand-image *image-bits* start w h rows-first) *image-outline* i)
-        (aset (expand-image *image-bits* (+ start (* h (truncate (+ w 15) 16))) w h rows-first)
+        (aset (expand-image *image-bits* start w h rows-first *pixel*) *image-outline* i)
+        (aset (expand-image *image-bits* (+ start (* h (truncate (+ w 15) 16))) w h rows-first *pixel*)
               *image-mask* i)))
     (setq *status-image* (make-array *status-count*))
     (dotimes (i *status-count*)
       (aset (expand-image *st-bits* (aref *st-start* i)
-                          (aref *st-width* i) (aref *st-height* i) rows-first)
+                          (aref *st-width* i) (aref *st-height* i) rows-first 1)
             *status-image* i)))
   (dotimes (i 4096) (aset -1 *type-figure* i) (aset -1 *type-dead* i))
   (dotimes (i (array-length *sprite-type*))
@@ -331,79 +343,71 @@ on Doom's view (scaled 1.2 across, 1.43 down)."
   (draw-sprites)
   (unless *p-dead* (draw-weapon)))
 
-;;; The status bar under the view, as Doom's (st_stuff.c): the bar's
-;;; outline, AMMO, HEALTH, ARMS, the face, ARMOR and the ammo table, at
-;;; Doom's places in its 320x200 screen (the bar is rows 168 to 199),
-;;; scaled as the view. Only what changed is drawn again: a field's box
-;;; is cleared to the bar's own outline and the field drawn over it.
-;;; Kills, and on death how to start again, are a text line under it.
+;;; The status bar under the view, as Doom's (st_stuff.c): AMMO, HEALTH,
+;;; ARMS, the face, ARMOR, the keys and the ammo table, laid out and
+;;; drawn by tools/status_bar.rb at the screen's own pixels. The
+;;; background holds the frame and the labels; the numbers, the arms'
+;;; digits and the face are drawn over it at the fields' places. Only
+;;; what changed is drawn again: a field's box is cleared to the
+;;; background and the field drawn over it. Kills, and on death how to
+;;; start again, are a text line under the bar.
 (defvar *status-drawn* nil "True while the whole bar is on the play window.")
 (defvar *st-ammo* -1) (defvar *st-health* -1) (defvar *st-face-shown* -1)
 (defvar *st-kills* -1) (defvar *st-dead* nil)
 
-(defmacro status-x (x) `(truncate (+ (* ,x 12) 5) 10))
-(defmacro status-y (y) `(truncate (+ (* (- ,y 168) 144) 50) 100))
 (defmacro bar-top () `(+ *view-top* (* *view-height* *pixel*)))
 
-(defun status-box (vx vy w h)
-  "Clear the bar's box of W by H view pixels at view pixel VX, VY (both
-inside the bar) to the bar's outline."
-  (let* ((x0 (max vx 0)) (y0 (max vy 0))
-         (x1 (min (+ vx w) *bar-width*)) (y1 (min (+ vy h) *bar-height*))
-         (win *play-window*) (sx (+ *view-left* (* 2 x0))) (sy (+ (bar-top) (* 2 y0))))
+(defun status-box (x y w h)
+  "Clear the box of W by H pixels at X, Y of the bar to the background,
+clipped to the bar."
+  (let* ((x0 (max x 0)) (y0 (max y 0))
+         (x1 (min (+ x w) *bar-width*)) (y1 (min (+ y h) *bar-height*))
+         (win *play-window*) (sx (+ *view-left* x0)) (sy (+ (bar-top) y0)))
     (when (and (< x0 x1) (< y0 y1))
       (tv:prepare-sheet (win)
-        (sys:%draw-rectangle (* 2 (- x1 x0)) (* 2 (- y1 y0)) sx sy tv:alu-ior win))
-      (send win ':bitblt tv:alu-andca (* 2 (- x1 x0)) (* 2 (- y1 y0))
-            (aref *status-image* *st-bar*) (* 2 x0) (* 2 y0) sx sy))))
+        (sys:%draw-rectangle (- x1 x0) (- y1 y0) sx sy tv:alu-ior win))
+      (send win ':bitblt tv:alu-andca (- x1 x0) (- y1 y0)
+            (aref *status-image* *st-bar*) x0 y0 sx sy))))
 
-(defun status-picture (picture vx vy)
-  "Draw status PICTURE white with its origin at view pixel VX, VY of the
-bar (V_DrawPatch: less its offsets), clipped to the bar."
-  (let* ((x (- vx (aref *st-left* picture))) (y (- vy (aref *st-top* picture)))
-         (x0 (max x 0)) (y0 (max y 0))
-         (x1 (min (+ x (aref *st-width* picture)) *bar-width*))
-         (y1 (min (+ y (aref *st-height* picture)) *bar-height*)))
+(defun status-picture (picture x y)
+  "Draw status PICTURE white with its corner at pixel X, Y of the bar,
+clipped to the bar."
+  (let ((x0 (max x 0)) (y0 (max y 0))
+        (x1 (min (+ x (aref *st-width* picture)) *bar-width*))
+        (y1 (min (+ y (aref *st-height* picture)) *bar-height*)))
     (when (and (< x0 x1) (< y0 y1))
-      (send *play-window* ':bitblt tv:alu-andca (* 2 (- x1 x0)) (* 2 (- y1 y0))
-            (aref *status-image* picture) (* 2 (- x0 x)) (* 2 (- y0 y))
-            (+ *view-left* (* 2 x0)) (+ (bar-top) (* 2 y0))))))
+      (send *play-window* ':bitblt tv:alu-andca (- x1 x0) (- y1 y0)
+            (aref *status-image* picture) (- x0 x) (- y0 y)
+            (+ *view-left* x0) (+ (bar-top) y0)))))
 
-(defun status-picture-box (picture vx vy)
-  "Clear the box status PICTURE covers at VX, VY (see STATUS-PICTURE)."
-  (status-box (- vx (aref *st-left* picture)) (- vy (aref *st-top* picture))
-              (aref *st-width* picture) (aref *st-height* picture)))
-
-(defun status-number (n digits first right vy)
-  "STlib_drawNum: N (0 for less) right-aligned to view column RIGHT at
-row VY, in the digit pictures from FIRST, after clearing DIGITS places."
-  (let ((w (aref *st-width* first)))
-    (status-box (- right (* digits w)) vy (* digits w) (aref *st-height* first))
+(defun status-number (n digits first field)
+  "STlib_drawNum: N (0 for less) right-aligned at FIELD (*SF-...*), in
+the digit pictures from FIRST, after clearing DIGITS places."
+  (let ((w (aref *st-width* first)) (right (aref *st-field-x* field)) (y (aref *st-field-y* field)))
+    (status-box (- right (* digits w)) y (* digits w) (aref *st-height* first))
     (do ((n (max n 0) (truncate n 10)) (x (- right w) (- x w)) (k 0 (1+ k)))
         ((or (= k digits) (and (plusp k) (zerop n))))
-      (status-picture (+ first (remainder n 10)) x vy))))
+      (status-picture (+ first (remainder n 10)) x y))))
 
 (defun status-draw-all ()
-  "Draw the whole bar: its outline, the arms panel and the fields that do
-not change here (only the pistol, no armor, no other ammo), and mark the
-changing ones unknown so SHOW-STATUS draws them."
+  "Draw the whole bar: its background, and the fields that do not change
+here (only the pistol, no armor, no other ammo), and mark the changing
+ones unknown so SHOW-STATUS draws them."
   (let ((win *play-window*) (top (bar-top)))
     (tv:prepare-sheet (win)
-      (sys:%draw-rectangle (* 2 *bar-width*) (+ (* 2 *bar-height*) 32) *view-left* top tv:alu-ior win))
-    (send win ':bitblt tv:alu-andca (* 2 *bar-width*) (* 2 *bar-height*)
+      (sys:%draw-rectangle *bar-width* (+ *bar-height* 32) *view-left* top tv:alu-ior win))
+    (send win ':bitblt tv:alu-andca *bar-width* *bar-height*
           (aref *status-image* *st-bar*) 0 0 *view-left* top))
-  (status-picture *st-arms* (status-x 104) (status-y 168))
-  ;; Weapons 2 to 7: owned in yellow (the pistol), the rest grey.
+  ;; Weapons 2 to 7: owned bright (the pistol), the rest dim.
   (dotimes (i 6)
-    (status-picture (if (zerop i) (+ *st-small* 2) (+ *st-grey* i 2))
-                    (status-x (+ 111 (* 12 (remainder i 3)))) (status-y (+ 172 (* 10 (truncate i 3))))))
-  (status-picture *st-percent* (status-x 90) (status-y 171))
-  (status-number 0 3 *st-big* (status-x 221) (status-y 171))
-  (status-picture *st-percent* (status-x 221) (status-y 171))
+    (status-picture (if (zerop i) (+ *st-small* 2) (+ *st-dim* i 2))
+                    (aref *st-field-x* (+ *sf-arms* i)) (aref *st-field-y* (+ *sf-arms* i))))
+  (status-number 0 3 *st-big* *sf-armor*)
   ;; The ammo table: bullets, shells, rockets, cells; current and most.
-  (dolist (row '((173 200) (179 50) (185 50) (191 300)))
-    (status-number 0 3 *st-small* (status-x 288) (status-y (first row)))
-    (status-number (second row) 3 *st-small* (status-x 314) (status-y (first row))))
+  (let ((most '(200 50 50 300)))
+    (dotimes (i 4)
+      (status-number 0 3 *st-small* (+ *sf-current* i))
+      (status-number (nth i most) 3 *st-small* (+ *sf-most* i))))
   (setq *status-drawn* t *st-ammo* -1 *st-health* -1 *st-face-shown* -1 *st-kills* -1 *st-dead* nil))
 
 (defun status-face (health)
@@ -418,21 +422,21 @@ kills line under it."
   (let ((ammo *p-ammo*) (health (max *p-health* 0)))
     (unless (= ammo *st-ammo*)
       (setq *st-ammo* ammo)
-      (status-number ammo 3 *st-big* (status-x 44) (status-y 171))
-      (status-number ammo 3 *st-small* (status-x 288) (status-y 173)))
+      (status-number ammo 3 *st-big* *sf-ammo*)
+      (status-number ammo 3 *st-small* *sf-current*))
     (unless (= health *st-health*)
       (setq *st-health* health)
-      (status-number health 3 *st-big* (status-x 90) (status-y 171)))
-    (let ((face (status-face health)))
+      (status-number health 3 *st-big* *sf-health*))
+    (let ((face (status-face health)) (x (aref *st-field-x* *sf-face*)) (y (aref *st-field-y* *sf-face*)))
       (unless (= face *st-face-shown*)
         (if (>= *st-face-shown* 0)
-            (status-picture-box *st-face-shown* (status-x 143) (status-y 168)))
+            (status-box x y (aref *st-width* *st-face-shown*) (aref *st-height* *st-face-shown*)))
         (setq *st-face-shown* face)
-        (status-picture face (status-x 143) (status-y 168)))))
+        (status-picture face x y))))
   (unless (and (= *st-kills* *kills*) (eq *st-dead* *p-dead*))
     (setq *st-kills* *kills* *st-dead* *p-dead*)
     (let ((w *play-window*))
-      (send w ':set-cursorpos *view-left* (+ (bar-top) (* 2 *bar-height*) 12))
+      (send w ':set-cursorpos *view-left* (+ (bar-top) *bar-height* 12))
       (send w ':clear-eol)
       (format w "KILLS ~D OF ~D" *kills* *monster-total*)
       (when *p-dead* (format w "    YOU DIED: press E to start again")))))

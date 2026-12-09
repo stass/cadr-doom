@@ -3,6 +3,7 @@
 # frozen_string_literal: true
 
 require_relative "wad"
+require_relative "status_bar"
 
 # Outline pictures of a WAD's sprites for lisp/sprites.lisp: each picture
 # (the patch format of linuxdoom-1.10 r_defs.h, patch_t and post_t) is
@@ -47,13 +48,10 @@ module Sprites
   MONSTERS = [3004, 9, 3001, 3002, 58].freeze
   # The pistol and its flash (p_pspr.c's S_PISTOL and S_PISTOLFLASH).
   WEAPON = %w[PISGA0 PISFA0].freeze
-  # The status bar's pictures (st_stuff.c), in the order lisp/sprites.lisp
-  # names them: the bar, the big digits and percent sign, the small
-  # yellow and grey digits, the arms panel, the face at each pain level
-  # looking ahead, and dead. They are drawn at the view's first size.
-  STATUS_PICTURES = (%w[STBAR] + (0..9).map { "STTNUM#{_1}" } + %w[STTPRCNT] +
-                     (0..9).map { "STYSNUM#{_1}" } + (2..7).map { "STGNUM#{_1}" } + %w[STARMS] +
-                     (0..4).map { "STFST#{_1}1" } + %w[STFDEAD0]).freeze
+  # The status bar's faces (st_stuff.c), in the order lisp/sprites.lisp
+  # names them: at each pain level looking ahead, and dead. The rest of
+  # the bar is drawn by tools/status_bar.rb.
+  FACE_PICTURES = ((0..4).map { "STFST#{_1}1" } + %w[STFDEAD0]).freeze
 
   module_function
 
@@ -81,17 +79,18 @@ module Sprites
     encode(tables, source, notice)
   end
 
-  # STATUS_PICTURES as image tables named ST_..., outlines only.
+  # The status bar's pictures (StatusBar.pictures, with FACE_PICTURES)
+  # as image tables named ST_..., one bit a screen pixel, and where its
+  # fields go (StatusBar.fields).
   def status_tables(bytes, lumps, shades)
-    images = STATUS_PICTURES.map do |name|
-      outline(checked_size(scale(read_picture(bytes, find_lump(lumps, name), shades), SCALES.first), name))
-    end
-    words = images.map { |image| image.rows.flat_map { row_words(_1) } }
+    faces = FACE_PICTURES.map { read_picture(bytes, find_lump(lumps, _1), shades) }
+    images = StatusBar.pictures(faces)
+    words = images.map { |image| StatusBar.rows(image).flat_map { row_words(_1) } }
     {
       st_width: images.map(&:width), st_height: images.map(&:height),
-      st_left: images.map(&:left), st_top: images.map(&:top),
       st_start: words.map(&:size).each_with_object([0]) { |n, starts| starts << (starts.last + n) }[0...-1],
-      st_bits: words.flatten
+      st_bits: words.flatten,
+      **%i[st_field_x st_field_y].zip(StatusBar.fields.transpose).to_h
     }
   end
 

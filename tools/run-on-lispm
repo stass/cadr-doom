@@ -31,7 +31,7 @@ offered to the guest as OZ: /upload/FILE.lisp. A FORM that ends in
 
 Options:
   -b N        boundaries (macroinstructions) to run after the typing
-              ends (default 20000000)
+              and keys end, a final -k @wait included (default 20000000)
   -o OUT.png  also copy the screen to OUT.png
   -u FILE     offer FILE to the guest too (repeatable)
   -k DIR      an extra event directive after FORM, as tools/events.mjs
@@ -103,7 +103,8 @@ node "$TOOLS/events.mjs" "$start" "$gap" "$@" > "$run/events" 2> "$run/events.ou
   echo "run-on-lispm: could not write the event log; see $run" >&2
   exit 1
 }
-last=$(awk '$1 ~ /^[0-9]+$/ { b = $1 } END { print b }' "$run/events")
+# The schedule's end, after its last event and any wait that follows it.
+last=$(sed -n 's/^last event before boundary //p' "$run/events.out")
 stop=$((last + run_boundaries))
 
 set -- --load-state "$STATE" --peer-pack "$PACK" --start-time "$start_time" \

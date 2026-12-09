@@ -20,12 +20,12 @@ release superseded. This program is therefore distributed under GPL
 version 2 only.
 
 The levels and the pictures of monsters, items, the pistol and the
-status bar come from
+status bar's faces come from
 Freedoom (https://github.com/freedoom/freedoom), copyright the
 Contributors to the Freedoom project, used under its BSD-3-Clause
 licence. tools/wad2map and tools/wad2sprites convert them (the pictures
-to scaled outlines) into files that are not part of this repository;
-each converted file carries Freedoom's copyright notice and licence
+to scaled outlines, the faces to dithered dots) into files that are not
+part of this repository; each converted file carries Freedoom's copyright notice and licence
 text with it (COPYING.txt of the release zip, at the end of this
 file). No id Software game data
 (doom.wad, doom2.wad) is used or needed.

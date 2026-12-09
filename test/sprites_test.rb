@@ -46,15 +46,16 @@ class SpritesTest < Minitest::Test
     assert_equal [0x8001, 0x4000], Sprites.row_words([true] + ([false] * 14) + [true, false, true])
   end
 
-  def test_status_tables_hold_one_outline_per_status_picture_in_order
+  def test_status_tables_hold_the_drawn_pictures_then_the_faces_and_the_fields
     bytes = patch
-    lumps = Sprites::STATUS_PICTURES.map { Wad::Lump.new(name: _1, offset: 0, size: bytes.bytesize) }
+    lumps = Sprites::FACE_PICTURES.map { Wad::Lump.new(name: _1, offset: 0, size: bytes.bytesize) }
     tables = Sprites.status_tables(bytes, lumps, [0, 200, 10])
-    count = Sprites::STATUS_PICTURES.size
-    assert_equal 35, count
-    assert_equal [5] * count, tables[:st_width]
-    assert_equal [4] * count, tables[:st_height]
-    assert_equal (0...count).map { _1 * 4 }, tables[:st_start]
-    assert_equal count * 4, tables[:st_bits].size
+    assert_equal 33, tables[:st_width].size
+    assert_equal [StatusBar::WIDTH, StatusBar::HEIGHT], [tables[:st_width][0], tables[:st_height][0]]
+    assert_equal [StatusBar::FACE_BOX[2]] * 6, tables[:st_width].last(6)
+    words = tables[:st_width].zip(tables[:st_height]).map { |w, h| h * ((w + 15) / 16) }
+    assert_equal words.each_with_object([0]) { |n, starts| starts << (starts.last + n) }[0...-1], tables[:st_start]
+    assert_equal words.sum, tables[:st_bits].size
+    assert_equal 18, tables[:st_field_x].size
   end
 end

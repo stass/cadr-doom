@@ -647,7 +647,7 @@ viewer into the view buffer."
 
 ;;; The screen during play: a window over the whole main screen, black,
 ;;; with the view at *VIEW-LEFT*, *VIEW-TOP* and the status bar under it.
-(defconst *status-height* 92 "Doom's 32-row status bar, scaled as the view.")
+(defconst *status-height* 92 "The status bar's height in screen pixels (tools/status_bar.rb).")
 (defvar *play-window* nil)
 (defvar *view-left* 0)
 (defvar *view-top* 0)
