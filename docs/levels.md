@@ -29,9 +29,10 @@ tools/wad2map --notice $F/COPYING.txt $F/freedoom1.wad E1M1 /Volumes/Optaine/lis
 ruby test/wad_test.rb
 ```
 
-`tools/wad.rb` reads the WAD directory and the eight lumps after the map
+`tools/wad.rb` reads the WAD directory, the eight lumps after the map
 marker (THINGS, LINEDEFS, SIDEDEFS, VERTEXES, SEGS, SSECTORS, NODES,
-SECTORS; the record layouts of linuxdoom-1.10 `doomdata.h`) and writes
+SECTORS; the record layouts of linuxdoom-1.10 `doomdata.h`) and the
+BLOCKMAP after REJECT, and writes
 a map file: Freedoom's licence as comment lines, then each table below
 as a line `*NAME* count` and its numbers, three characters `0`..`o` a
 number (six bits each of the number plus 2^17), 64 to a line, and last
@@ -40,7 +41,7 @@ number (six bits each of the number plus 2^17), 64 to a line, and last
 checks the sum and only then replaces the loaded map; it reports the sum,
 which `wad2map` prints as its checksum. Everything is checked before use, as the WAD is untrusted: the
 directory and every lump lie inside the file, lump sizes are whole records, every seg, linedef, sidedef, sector
-and subsector reference is in range, every subsector has segs, a node's
+and subsector reference is in range, every linedef has a right side, the blockmap's grid fits its lump (at most 256 cells each way) and each of its lists ends inside the lump and names only linedefs of the map, every subsector has segs, a node's
 child node comes before it (so the renderer's descent always ends), the
 node tree is at most 128 deep (the descent is recursive; Freedoom's
 maps are 19 to 43), and the map is less than 16384 units across (see below). A map that fails a
@@ -59,14 +60,20 @@ What the guest gets, per table:
 | `*node-bbox*` | node | 8: the right child's box (top, bottom, left, right), then the left's |
 | `*node-child*` | node | 2: right, left; a node index, or `(- -1 subsector)` |
 | `*sector-floor*`, `*sector-ceiling*` | sector | heights |
+| `*sector-tag*` | sector | tag, for the lines that move tagged sectors |
+| `*line-v1*`, `*line-v2*` | linedef | vertexes |
+| `*line-flags*`, `*line-special*`, `*line-tag*` | linedef | as in the WAD (flag 1 blocks the player, 4 two-sided) |
+| `*line-front*`, `*line-back*` | linedef | the right side's sector, and the left side's or -1 (`P_LoadLineDefs`: the left side counts whatever the two-sided flag says) |
+| `*blockmap*` | | the BLOCKMAP as 16-bit words: origin x and y, columns, rows, a list start per 128-unit cell (row by row from the bottom left), and the lists of linedefs each ended by -1; lists keep the linedef 0 node builders put first, which Doom reads too |
 | `*bsp-root*` | | the last node, or -1 (subsector 0) for a map without nodes |
 | `*player-start*` | | `(x y degrees)` of the last player 1 start |
 
 Freedoom 0.13.0 E1M1: 1196 vertexes, 2057 segs, 682 subsectors, 681
 nodes, 182 sectors; x from -704 to 3248, y from -1064 to 2336 (3952 by
-3400 units); player 1 starts at (-416, 256) facing east. The data file
-is 74 296 bytes, checksum 12087177. E1M2 to E1M9 convert too (61 to
-234 kilobytes).
+3400 units); player 1 starts at (-416, 256) facing east; 1175 linedefs
+and a blockmap of 32 by 27 cells (3764 words). The data file is
+111 148 bytes, checksum 16011082. E1M2 to E1M9 convert too (96 to 360
+kilobytes).
 
 ### Loading
 

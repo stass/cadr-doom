@@ -1,0 +1,119 @@
+# Playing: collision, movement, doors and the game clock
+
+`lisp/world.lisp` moves the player through the map as Doom does, and
+`lisp/play.lisp` runs it from the keys and the clock. Both translate
+linuxdoom-1.10:
+
+| Doom (linuxdoom-1.10) | Here | |
+| --- | --- | --- |
+| `P_PointOnLineSide`, `P_BoxOnLineSide`, `P_LineOpening` (p_maputl.c) | `point-on-line-side`, `box-on-line-side`, `line-opening` | as is, in whole map units |
+| `PIT_CheckLine`, `P_CheckPosition` (p_map.c) | `check-line`, `check-position` | the blockmap cells under the box, each line once (`validcount`); no things |
+| `P_TryMove` (p_map.c) | `try-move` | lines, the 56-unit height, the 24-unit step; walking over a special line triggers it |
+| `P_SlideMove` (p_map.c) | the slide in `xy-movement` | along an axis instead (below) |
+| `P_ThingHeightClip` (p_map.c) | `height-clip` | for the player, after a floor or ceiling moves |
+| `P_UseLines`, `PTR_UseTraverse` (p_map.c) | `use-lines`, `trace-crossing` | 64 units ahead, the nearest line first; a closed line stops it |
+| `P_XYMovement`, `P_ZMovement` (p_mobj.c) | `xy-movement`, `z-movement` | speed capped at 30 units a tic, steps of at most 15, friction 29/32, gravity 1 unit a tic per tic |
+| `P_Thrust`, `P_CalcHeight`, `P_MovePlayer` (p_user.c) | `thrust`, `calc-height`, `player-tic` | no bob |
+| `G_BuildTiccmd` (g_game.c) | `play-loop` | walking speeds: forwardmove 25, sidemove 24, turns 20 then 40 (of 4096) a tic after 6 tics |
+| `T_MovePlane` (p_floor.c) | `move-plane` | never crushes: a plane that would squeeze the player stays put |
+| `EV_VerticalDoor`, `EV_DoDoor`, `T_VerticalDoor` (p_doors.c) | `vertical-door`, `do-door`, `door-tic` | 2 units a tic (8 for the fast ones), open 150 tics |
+| `EV_DoPlat`, `T_PlatRaise` (p_plats.c) | `do-plat`, `plat-tic` | down-wait-up-stay lifts: 4 units a tic (8 fast), wait 105 tics |
+| `P_UseSpecialLine`, `P_CrossSpecialLine`, `P_FindLowest...Surrounding` (p_spec.c) | `use-special-line`, `cross-special-line`, `lowest-around` | the door and lift specials below |
+
+The specials handled: used doors 1, 26 to 28 and 117 (open, wait,
+close; a second use turns them around) and 31 to 34 and 118 (open and
+stay); walk-over doors 2 and 86 (open), 3 and 75 (close), 4 and 90
+(open, wait, close); lifts 10, 88, 120, 121 (walk over) and 21, 62,
+122, 123 (use). A door opens to the lowest ceiling around it less 4, a
+lift lowers to the lowest floor around it. W1 and S1 lines lose their
+special once used. Keyed doors open without keys. Every other special
+does nothing.
+
+## Units
+
+Doom keeps positions in 16.16 fixed point, which does not fit the
+CADR's 25-bit fixnums. The player's position, speed and height are in
+1/256 map units (8.8): a map 32768 units across is 2^23, and the
+products that update them (thrust, friction) stay under 2^24. Collision
+tests take whole map units, as Doom's `P_PointOnLineSide` does already;
+the side tests multiply a line's delta by a distance, which is a bignum
+(correct, slower) only for lines and distances whose product passes
+2^24. Floor and ceiling heights are whole map units, as in the WAD.
+
+## What differs from Doom
+
+* **Sliding.** `P_SlideMove` traces the box's leading corners to the
+  nearest blocking line, moves up to it and slides along it. Here a
+  blocked step is retried along x alone, then along y alone, and the
+  speed along the blocked axis is dropped. The player stops short of a
+  wall by up to one step, then creeps up to it over the next tics as
+  speed builds again from zero; against a wall at an angle the slide
+  follows the open axis. It costs one or two extra `try-move`s on a
+  blocked tic and nothing otherwise.
+* **Splitting.** `P_XYMovement` halves steps over 15 units only when
+  they are positive; here in either direction.
+* **Using.** `P_PathTraverse` walks the blockmap cells along the use
+  line. Here every line in the cells under its box is tested, and the
+  ones it crosses are taken nearest first; the same lines, in the same
+  order.
+* **No things.** Nothing but lines blocks the player, a moving floor or
+  ceiling checks only the player, and no plane crushes. No bob, sounds,
+  switch textures, keys or running.
+
+## The game clock
+
+Each frame draws the view, then runs the tics that have passed by the
+clock since the last frame, at Doom's 35 a second, each with the keys
+held now. At most 8 tics run a frame; a longer frame loses the rest, so
+a very slow frame slows the game rather than making it jump.
+
+The clock is `time:microsecond-time`. The webcadr emulator gives it two
+behaviours (webcadr `design.md` sections 8.1 and 8.2):
+
+* **Interactive** (the web page, and `lm --interactive`): the
+  microsecond clock follows host monotonic time, and so does the 60 Hz
+  tick. The game then keeps Doom's pace in real time, whatever a frame
+  costs.
+* **Deterministic** (`lm`'s default, so `run-on-lispm` and
+  `check-play`): it advances 1 microsecond per macroinstruction and per
+  read. Tics then follow the macroinstructions run, not time, which
+  keeps headless runs repeatable: a key held for N boundaries is N
+  microseconds of game time, however many frames are drawn in it.
+
+The page runs the emulator as fast as the host allows (no throttle), so
+the real CADR speed it reaches varies with the host. Nothing else gives
+the guest host time finer than seconds (the Chaosnet TIME server
+answers in seconds since 1900).
+
+## What it costs
+
+Microinstructions, measured as `README.md` says (the difference between
+runs with and without the work):
+
+| | Microinstructions |
+| --- | --- |
+| a tic walking east from the start through the start room | 35 100 |
+| a tic walking into the start room's north wall (mostly blocked) | 25 300 |
+| a frame of the start view (`doom-frames`; the renderer is unchanged) | 2 467 000 |
+
+Stage 2b measured that frame at 2 414 000 with the same renderer; the
+difference has not been traced. A tic is about 1.5% of a frame. At ten
+times a CADR a frame takes about 45 ms, 1.6 tics, so movement adds
+about 2%; at a CADR's speed a frame takes 0.45 s, the 8-tic cap
+applies (0.28 million, 11%) and the game runs at about half Doom's pace.
+
+Loading E1M1 takes 1 927 000 macroinstructions (stage 2's 74 kilobyte
+map file took 1 232 000); the linedefs and blockmap make the file 111
+kilobytes.
+
+## Checks
+
+`tools/check-play` (README.md) plays five key scripts. The last run:
+
+| Check | Player ended at | |
+| --- | --- | --- |
+| walk: W, A, W from the start | (227, 298) | crossing the hall's lift lines lowered the lift (sector 98) to -124 |
+| wall: W from (-416, 256) facing north | (-416, 432) | stopped by the wall at y = 448 (16 units of radius); stepped up onto a 16-unit ledge on the way |
+| closed: W from (496, 712) facing the door at x = 544 | (528, 712) | stopped by the closed door |
+| open: E, then wait, from there | (496, 712) | the door's ceiling up at -12 |
+| door: E, wait, W | (879, 712) | through the door into the room beyond |

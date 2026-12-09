@@ -49,7 +49,9 @@
 (defvar *ssector-first*) (defvar *ssector-count*)
 (defvar *node-x*) (defvar *node-y*) (defvar *node-dx*) (defvar *node-dy*)
 (defvar *node-bbox*) (defvar *node-child*)
-(defvar *sector-floor*) (defvar *sector-ceiling*)
+(defvar *sector-floor*) (defvar *sector-ceiling*) (defvar *sector-tag*)
+(defvar *line-v1*) (defvar *line-v2*) (defvar *line-flags*) (defvar *line-special*)
+(defvar *line-tag*) (defvar *line-front*) (defvar *line-back*) (defvar *blockmap*)
 
 ;;; Angles run 4096 to a turn, counterclockwise from east like Doom's.
 ;;; (aref *sine* a) is the sine scaled by 1024; the table runs a quarter
@@ -455,8 +457,9 @@ left of the Listener."
 (defconst *map-tables*
   '(*vertex-x* *vertex-y* *seg-v1* *seg-v2* *seg-front* *seg-back* *seg-ends*
     *ssector-first* *ssector-count* *node-x* *node-y* *node-dx* *node-dy*
-    *node-bbox* *node-child* *sector-floor* *sector-ceiling*
-    *bsp-root* *player-start*))
+    *node-bbox* *node-child* *sector-floor* *sector-ceiling* *sector-tag*
+    *line-v1* *line-v2* *line-flags* *line-special* *line-tag* *line-front* *line-back*
+    *blockmap* *bsp-root* *player-start*))
 
 (defvar *load-sum* 0 "The sum of the numbers loaded; the file ends with *CHECKSUM*, that sum modulo 2^17.")
 

@@ -7,6 +7,9 @@ require_relative "../tools/wad"
 
 # Two rooms side by side, split by a two-sided line at x = 128 that one
 # node partitions: room A (sector 0) west of it, room B (sector 1) east.
+# The split line is a door (special 1, tag 5) into room B (tag 5). The
+# blockmap is two by two cells of 128 units, each list led by line 0 as
+# Doom's node builders write it.
 class WadTest < Minitest::Test
   VERTEXES = [[0, 0], [0, 256], [128, 256], [128, 0], [256, 256], [256, 0]].freeze
   # v1 v2 flags right left
@@ -17,17 +20,24 @@ class WadTest < Minitest::Test
   SEGS = [[0, 1, 0, 0], [1, 2, 1, 0], [2, 3, 3, 0], [3, 0, 2, 0],
           [3, 2, 3, 1], [2, 4, 4, 0], [4, 5, 5, 0], [5, 3, 6, 0]].freeze
   NODE = [128, 0, 0, 256, 256, 0, 128, 256, 256, 0, 0, 128, 0x8001, 0x8000].freeze
+  # origin x, y, columns, rows; four cell offsets; the lists (cells
+  # (1,0) and (1,1) share one)
+  BLOCKMAP = [0, 0, 2, 2, 8, 13, 19, 13,
+              0, 0, 2, 3, 0xFFFF, 0, 3, 4, 5, 6, 0xFFFF, 0, 0, 1, 3, 0xFFFF].freeze
 
-  def lumps(nodes: [NODE], segs: SEGS, vertexes: VERTEXES, things: [[64, 128, 90, 1, 7]])
+  def lumps(nodes: [NODE], segs: SEGS, vertexes: VERTEXES, things: [[64, 128, 90, 1, 7]],
+            lines: LINES, blockmap: BLOCKMAP.pack("S<*"))
     [["E1M1", ""],
      ["THINGS", things.map { _1.pack("s<5") }.join],
-     ["LINEDEFS", LINES.map { |v1, v2, flags, r, l| [v1, v2, flags, 0, 0, r, l].pack("S<2s<3S<2") }.join],
+     ["LINEDEFS", lines.map { |v1, v2, flags, r, l| [v1, v2, flags, flags == 4 ? 1 : 0, flags == 4 ? 5 : 0, r, l].pack("S<2s<3S<2") }.join],
      ["SIDEDEFS", SIDE_SECTORS.map { [0, 0, "-", "-", "-", _1].pack("s<2a8a8a8S<") }.join],
      ["VERTEXES", vertexes.map { _1.pack("s<2") }.join],
      ["SEGS", segs.map { |v1, v2, line, side| [v1, v2, 0, line, side, 0].pack("S<2s<S<s<2") }.join],
      ["SSECTORS", [[4, 0], [4, 4]].map { _1.pack("S<2") }.join],
      ["NODES", nodes.map { _1.pack("s<12S<2") }.join],
-     ["SECTORS", [[0, 128], [16, 112]].map { [*_1, "FLOOR", "CEIL", 160, 0, 0].pack("s<2a8a8s<3") }.join]]
+     ["SECTORS", [[0, 128, 0], [16, 112, 5]].map { |f, c, tag| [f, c, "FLOOR", "CEIL", 160, 0, tag].pack("s<2a8a8s<3") }.join],
+     ["REJECT", ""],
+     ["BLOCKMAP", blockmap]]
   end
 
   def wad(parts)
@@ -45,6 +55,68 @@ class WadTest < Minitest::Test
     assert_equal [3] * 8, m.seg_ends
     assert_equal [0, 16], m.sector_floor
     assert_equal [64, 128, 90], m.player_start
+  end
+
+  def test_linedefs_keep_flags_specials_tags_and_both_sectors
+    m = map
+    assert_equal [0, 1, 3, 2, 2, 4, 5], m.line_v1
+    assert_equal [1, 1, 1, 4, 1, 1, 1], m.line_flags
+    assert_equal [0, 0, 0, 1, 0, 0, 0], m.line_special
+    assert_equal [0, 0, 0, 5, 0, 0, 0], m.line_tag
+    assert_equal [0, 0, 0, 0, 1, 1, 1], m.line_front
+    assert_equal [-1, -1, -1, 1, -1, -1, -1], m.line_back
+    assert_equal [0, 5], m.sector_tag
+  end
+
+  def test_blockmap_lists_end_in_minus_one_and_shared_lists_stay_shared
+    assert_equal [0, 0, 2, 2, 8, 13, 19, 13,
+                  0, 0, 2, 3, -1, 0, 3, 4, 5, 6, -1, 0, 0, 1, 3, -1], map.blockmap
+  end
+
+  def test_blockmap_lists_stored_out_of_order_and_apart_get_their_own_starts
+    # Cells 0 and 2 share the list at 11, cell 1 has the one at 8; a word
+    # nobody reads lies between the cell offsets and the lists.
+    lump = [0, 0, 3, 1, 11, 8, 11, 0x1234, 0, 1, 0xFFFF, 0, 0xFFFF]
+    assert_equal [0, 0, 3, 1, 7, 9, 7, 0, -1, 0, 1, -1], map(blockmap: lump.pack("S<*")).blockmap
+  end
+
+  def test_blockmap_of_too_many_words_is_refused
+    error = assert_raises(Wad::Error) { map(blockmap: (BLOCKMAP + [0] * Wad::BIAS).pack("S<*")) }
+    assert_match(/words/, error.message)
+  end
+
+  def test_blockmap_list_without_end_is_refused
+    error = assert_raises(Wad::Error) { map(blockmap: BLOCKMAP[0..-2].pack("S<*")) }
+    assert_match(/does not end/, error.message)
+  end
+
+  def test_blockmap_naming_a_missing_linedef_is_refused
+    error = assert_raises(Wad::Error) { map(blockmap: (BLOCKMAP[0..8] + [7] + BLOCKMAP[10..]).pack("S<*")) }
+    assert_match(/linedef 7/, error.message)
+  end
+
+  def test_blockmap_cell_offset_past_the_lump_is_refused
+    assert_raises(Wad::Error) { map(blockmap: (BLOCKMAP[0..3] + [99] + BLOCKMAP[5..]).pack("S<*")) }
+  end
+
+  def test_blockmap_grid_larger_than_the_lump_is_refused
+    assert_raises(Wad::Error) { map(blockmap: ([0, 0, 40, 40] + BLOCKMAP[4..]).pack("S<*")) }
+  end
+
+  def test_missing_blockmap_is_refused
+    parts = lumps
+    parts.pop
+    error = assert_raises(Wad::Error) { Wad.read_map(wad(parts), "E1M1") }
+    assert_match(/BLOCKMAP/, error.message)
+  end
+
+  def test_linedef_without_a_right_side_is_refused
+    error = assert_raises(Wad::Error) { map(lines: [[0, 1, 1, 0xFFFF, 0xFFFF]] + LINES[1..]) }
+    assert_match(/right side/, error.message)
+  end
+
+  def test_linedef_vertex_out_of_range_is_refused
+    assert_raises(Wad::Error) { map(lines: [[0, 9, 1, 0, 0xFFFF]] + LINES[1..]) }
   end
 
   def test_node_children_encode_subsectors_as_negative
@@ -69,9 +141,8 @@ class WadTest < Minitest::Test
   end
 
   def test_map_file_ends_with_the_sum_the_guest_computes
-    # The guest's DOOM-LOAD summed this map's numbers to 3554.
-    assert_equal 3554, Wad.checksum(map)
-    assert Wad.to_map(map, source: "t").end_with?("*CHECKSUM* P01\n#{Wad.encode(3554)}\n")
+    assert_equal 3689, Wad.checksum(map)
+    assert Wad.to_map(map, source: "t").end_with?("*CHECKSUM* P01\n#{Wad.encode(3689)}\n")
   end
 
   def test_numbers_outside_eighteen_bits_are_refused

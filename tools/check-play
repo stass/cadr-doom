@@ -2,16 +2,28 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# Walks through E1M1 with lisp/doom.lisp and saves the view at three
-# points: after holding W, after turning left with A, and after holding
-# W again. Each point is its own run of the same key script cut short,
-# as a run saves only its last screen; the emulator is deterministic, so
-# the runs agree up to where they stop. A second run for each point then
-# quits with Q (giving the Listener back) and writes play.text: frames
-# drawn and where the walk stood, eye height included.
+# Plays E1M1 headless with a key script per check and saves the view:
+#
+#   walk    from player 1's start: hold W, turn left with A, hold W again
+#   wall    from the start room's middle facing north: hold W into the
+#           wall at y = 448; the player must stop at y <= 432
+#   closed  from in front of the first door on the way (x 544..560,
+#           y 680..744; sector 48), facing it: hold W; it must stop at
+#           x <= 528
+#   open    the same, but tap E and wait: the door's ceiling must be up
+#           at -12 (the lowest ceiling around it, less 4)
+#   door    then walk on: it must get through the door to x > 576
+#
+# Each check is two runs of the same key script: one cut short after the
+# keys, whose screen is the view (a run saves only its last screen), and
+# one that then quits with Q and writes play.text: frames, tics, where
+# the player stood and the moving doors and lifts. The emulator is
+# deterministic, so the two agree up to where they stop. Its clock counts
+# macroinstructions, so a hold of N boundaries is N microseconds of game
+# time: tics follow the hold, not the frames drawn.
 #
 # usage: tools/check-play MAP.map
-# Screens go to $DOOM_SCRATCH/shots/play-N.png (default
+# Screens go to $DOOM_SCRATCH/shots/play-NAME.png (default
 # /Volumes/Optaine/lispm/doom/shots).
 
 set -eu
@@ -20,7 +32,7 @@ set -eu
 map=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 case $(basename "$map") in
   e1m1.map) ;;
-  *) echo "check-play: lisp/doom.lisp loads e1m1.map; name the map file so" >&2; exit 2 ;;
+  *) echo "check-play: the checks are E1M1's; name the map file e1m1.map" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
 SCRATCH=${DOOM_SCRATCH:-/Volumes/Optaine/lispm/doom}
@@ -28,36 +40,58 @@ shots=$SCRATCH/shots
 mkdir -p "$shots"
 out=$(mktemp -d "$SCRATCH/check-play.XXXXXX")
 
-# The load takes about 18 million boundaries and a frame about 100 000,
-# but a frame looking along the hall costs more than one facing a wall.
-# W is held for about 40 frames (640 map units: through the hall and
-# onto its raised floor), A for about 90 degrees, W again for about 25
-# frames.
-point1="-k @hold=W,4000000"
-point2="$point1 -k @hold=A,750000"
-point3="$point2 -k @hold=W,2500000"
+# Each check: where doom-play starts (empty: player 1's start; else X Y
+# DEGREES) and the keys. Loading and compiling takes about 25 million
+# boundaries; the keys start 35 million after the form is typed.
+start_walk=""
+keys_walk="-k @hold=W,2200000 -k @hold=A,830000 -k @hold=W,300000"
+start_wall="-416 256 90"
+keys_wall="-k @hold=W,2000000"
+start_closed="496 712 0"
+keys_closed="-k @hold=W,1500000"
+start_open="496 712 0"
+keys_open="-k @hold=E,100000 -k @wait=2000000"
+start_door="496 712 0"
+keys_door="-k @hold=E,100000 -k @wait=2000000 -k @hold=W,1500000"
 quit="-k @hold=Q,300000 -k (progn(doom-play-report)(sys:%halt)) -k @hold=Return,20000"
-walk() {
-  # $1: the directives after loading, word-split on purpose.
+
+play() {
+  # $1: doom-play's arguments, $2: the key directives (word-split on
+  # purpose), $3: boundaries to run after them, $4: the screen.
+  form="(progn (load \"OZ: //upload//world.lisp\") (load \"OZ: //upload//play.lisp\")"
+  form="$form (doom-load \"OZ: //upload//e1m1.map\" nil) (doom-play $1))"
   # shellcheck disable=SC2086
-  tools/run-on-lispm -u lisp/render.lisp -u lisp/play.lisp -u "$map" \
-    -k @wait=22000000 $1 -b "$2" -o "$3" lisp/doom.lisp
+  tools/run-on-lispm -u lisp/world.lisp -u lisp/play.lisp -u "$map" \
+    -k @wait=35000000 $2 -b "$3" -o "$4" lisp/render.lisp "$form"
 }
 set -f
+checks="walk wall closed open door"
 pids=
-for i in 1 2 3; do
-  eval "keys=\$point$i"
-  walk "$keys" 50000 "$shots/play-$i.png" > "$out/$i" 2>&1 &
+for c in $checks; do
+  eval "start=\$start_$c keys=\$keys_$c"
+  play "$start" "$keys" 50000 "$shots/play-$c.png" > "$out/$c" 2>&1 &
   pids="$pids $!"
-  walk "$keys $quit" 20000000 "$shots/play-$i-quit.png" > "$out/$i-quit" 2>&1 &
+  play "$start" "$keys $quit" 20000000 "$shots/play-$c-quit.png" > "$out/$c-quit" 2>&1 &
   pids="$pids $!"
 done
 failed=0
 for pid in $pids; do wait "$pid" || failed=1; done
 [ $failed -eq 0 ] || { echo "check-play: a run failed; see $out" >&2; exit 1; }
-for i in 1 2 3; do
-  report=$(tail -1 "$out/$i-quit")/download/play.text
-  [ -f "$report" ] || { echo "check-play: point $i did not quit; see $out" >&2; exit 1; }
-  echo "point $i: $(cat "$report")"
+
+# play.text's first line: frames F tics T macroinstructions M view X Y Z ...
+view() { awk -v n="$2" 'NR == 1 { for (i = 1; i < NF; i++) if ($i == "view") { print $(i + n); exit } }' "$1"; }
+for c in $checks; do
+  report=$(tail -1 "$out/$c-quit")/download/play.text
+  [ -f "$report" ] || { echo "check-play: $c did not quit; see $out" >&2; exit 1; }
+  echo "$c: $(cat "$report")"
+  x=$(view "$report" 1)
+  y=$(view "$report" 2)
+  case $c in
+    wall) [ "$y" -le 432 ] && [ "$y" -gt 380 ] || { echo "check-play: wall: y $y, not stopped at the wall" >&2; failed=1; } ;;
+    closed) [ "$x" -le 528 ] || { echo "check-play: closed: x $x, walked through a closed door" >&2; failed=1; } ;;
+    open) grep -q "^moving DOOR sector 48 floor -128 ceiling -12$" "$report" || { echo "check-play: open: the door is not open" >&2; failed=1; } ;;
+    door) [ "$x" -gt 576 ] || { echo "check-play: door: x $x, did not get through the door" >&2; failed=1; } ;;
+  esac
 done
-echo "screens: $shots/play-1.png .. play-3.png, play-3-quit.png after Q; logs: $out"
+echo "screens: $shots/play-{walk,wall,closed,open,door}.png, -quit.png after Q; logs: $out"
+exit $failed

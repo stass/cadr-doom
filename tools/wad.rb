@@ -8,7 +8,8 @@
 # The record layouts are those of linuxdoom-1.10 doomdata.h (mapthing_t,
 # maplinedef_t, mapsidedef_t, mapvertex_t, mapseg_t, mapsubsector_t,
 # mapnode_t, mapsector_t), all little-endian. The derived seg fields
-# (front and back sector) follow p_setup.c P_LoadSegs.
+# (front and back sector) follow p_setup.c P_LoadSegs, the linedef
+# sectors P_LoadLineDefs and the blockmap P_LoadBlockMap.
 #
 # A WAD is untrusted input: every lump offset and size, record count and
 # cross-reference is checked before use, and a map that breaks a check
@@ -21,6 +22,8 @@ module Wad
 
   # The lumps after a map marker, in order (doomdata.h ML_THINGS..).
   MAP_LUMPS = %w[THINGS LINEDEFS SIDEDEFS VERTEXES SEGS SSECTORS NODES SECTORS].freeze
+  # Then REJECT (not used) and BLOCKMAP, which is not a table of records.
+  BLOCKMAP_AT = MAP_LUMPS.size + 2
 
   # name => [record size, unpack directive, field names]
   RECORDS = {
@@ -42,13 +45,17 @@ module Wad
   # The renderer rotates map-unit differences by sines scaled 2^10 and
   # needs every product inside a 25-bit fixnum: differences below 2^14.
   MAX_EXTENT = 16_384
+  # Blockmap cells (128 units square) across and down: more than the
+  # largest map needs.
+  MAX_BLOCKS = 256
 
   # The map as the renderer reads it: flat integer arrays.
   Map = Data.define(:name, :vertex_x, :vertex_y, :seg_v1, :seg_v2, :seg_front,
                     :seg_back, :seg_ends, :ssector_first, :ssector_count,
                     :node_x, :node_y, :node_dx, :node_dy, :node_bbox,
-                    :node_child, :sector_floor, :sector_ceiling, :bsp_root,
-                    :player_start)
+                    :node_child, :sector_floor, :sector_ceiling, :sector_tag,
+                    :line_v1, :line_v2, :line_flags, :line_special, :line_tag,
+                    :line_front, :line_back, :blockmap, :bsp_root, :player_start)
 
   module_function
 
@@ -77,7 +84,10 @@ module Wad
 
       [lump_name, records(bytes, lump)]
     end
-    build_map(name, parts)
+    lump = lumps[marker + BLOCKMAP_AT]
+    raise Error, "#{name}: expected BLOCKMAP, found #{lump&.name.inspect}" unless lump&.name == "BLOCKMAP"
+
+    build_map(name, parts, blockmap(bytes, lump, parts["LINEDEFS"].size))
   end
 
   def records(bytes, lump)
@@ -96,8 +106,9 @@ module Wad
     raise Error, "#{what}: bytes #{offset}+#{size} outside the #{bytes.bytesize}-byte file"
   end
 
-  def build_map(name, parts)
+  def build_map(name, parts, blockmap)
     vertexes, segs, ssectors, nodes, sectors = parts.values_at("VERTEXES", "SEGS", "SSECTORS", "NODES", "SECTORS")
+    lines = parts["LINEDEFS"].each_with_index.map { line_sides(_1, _2, parts) }
     sides = segs.each_with_index.map { seg_sides(_1, _2, parts) }
     check_ssectors(ssectors, segs.size)
     children = nodes.each_with_index.flat_map { |node, i| node.values_at(:right, :left).map { node_child(_1, i, ssectors.size) } }
@@ -115,6 +126,12 @@ module Wad
       node_bbox: nodes.flat_map { _1.values_at(:rt, :rb, :rl, :rr, :lt, :lb, :ll, :lr) },
       node_child: children,
       sector_floor: sectors.map { _1[:floor] }, sector_ceiling: sectors.map { _1[:ceiling] },
+      sector_tag: sectors.map { _1[:tag] },
+      line_v1: parts["LINEDEFS"].map { _1[:v1] }, line_v2: parts["LINEDEFS"].map { _1[:v2] },
+      line_flags: parts["LINEDEFS"].map { _1[:flags] }, line_special: parts["LINEDEFS"].map { _1[:special] },
+      line_tag: parts["LINEDEFS"].map { _1[:tag] },
+      line_front: lines.map(&:first), line_back: lines.map(&:last),
+      blockmap: blockmap,
       bsp_root: bsp_root(nodes, ssectors),
       player_start: start
     )
@@ -132,17 +149,78 @@ module Wad
 
     line = lines.fetch(seg[:line]) { raise Error, "seg #{i}: linedef #{seg[:line]} out of range" }
     front_side, back_side = seg[:side].zero? ? line.values_at(:right, :left) : line.values_at(:left, :right)
-    front = side_sector(front_side, sides, sectors, i)
-    back = line[:flags].anybits?(TWO_SIDED) && back_side != NO_SIDE ? side_sector(back_side, sides, sectors, i) : -1
+    front = side_sector(front_side, sides, sectors, "seg #{i}")
+    back = line[:flags].anybits?(TWO_SIDED) && back_side != NO_SIDE ? side_sector(back_side, sides, sectors, "seg #{i}") : -1
     ends = [line[:v1], line[:v2]]
     SegSides.new(front: front, back: back, ends: (ends.include?(seg[:v1]) ? 1 : 0) | (ends.include?(seg[:v2]) ? 2 : 0))
   end
 
-  def side_sector(side, sides, sectors, seg)
-    sector = sides.fetch(side) { raise Error, "seg #{seg}: sidedef #{side} out of range" }[:sector]
-    raise Error, "seg #{seg}: sector #{sector} out of range" unless sector < sectors.size
+  # A linedef's sectors as [front, back]: back is the left side's sector,
+  # or -1 without a left side, whatever the two-sided flag says (the game
+  # code's backsector, as P_LoadLineDefs sets it). Doom needs a right side.
+  def line_sides(line, i, parts)
+    sides, vertexes, sectors = parts.values_at("SIDEDEFS", "VERTEXES", "SECTORS")
+    raise Error, "linedef #{i}: vertex out of range" unless [line[:v1], line[:v2]].all? { _1 < vertexes.size }
+    raise Error, "linedef #{i}: no right side" if line[:right] == NO_SIDE
+
+    [side_sector(line[:right], sides, sectors, "linedef #{i}"),
+     line[:left] == NO_SIDE ? -1 : side_sector(line[:left], sides, sectors, "linedef #{i}")]
+  end
+
+  def side_sector(side, sides, sectors, what)
+    sector = sides.fetch(side) { raise Error, "#{what}: sidedef #{side} out of range" }[:sector]
+    raise Error, "#{what}: sector #{sector} out of range" unless sector < sectors.size
 
     sector
+  end
+
+  # The BLOCKMAP lump, 16-bit words: origin x and y, columns, rows, then a
+  # word per cell (row by row from the bottom left) giving where in the
+  # lump its list starts, and the lists: linedef numbers ended by 0xFFFF.
+  # The guest gets the same shape, each list ended by -1, with every
+  # offset inside the table and every list ending in it and naming only
+  # linedefs of the map; cells that shared a list still share it. Lists
+  # keep the 0 node builders put first, which P_BlockLinesIterator reads
+  # as linedef 0.
+  def blockmap(bytes, lump, line_count)
+    check_range(bytes, lump.offset, lump.size, "BLOCKMAP")
+    words = bytes.byteslice(lump.offset, lump.size & ~1).unpack("S<*")
+    raise Error, "BLOCKMAP: no header" if words.size < 4
+    raise Error, "BLOCKMAP: #{words.size} words, limit #{BIAS - 1}" if words.size >= BIAS
+
+    origin = words[0, 2].pack("S<2").unpack("s<2")
+    columns, rows = words[2, 2]
+    cells = columns * rows
+    unless (1..MAX_BLOCKS).cover?(columns) && (1..MAX_BLOCKS).cover?(rows) && 4 + cells <= words.size
+      raise Error, "BLOCKMAP: #{columns} by #{rows} cells in #{words.size} words"
+    end
+
+    offsets = words[4, cells]
+    # Lists are read until the table would pass BIAS words, so a lump
+    # whose cells share long lists cannot make the converter copy them
+    # without end.
+    size = 4 + cells
+    lists = offsets.uniq.to_h do |offset|
+      list = block_list(words, offset, line_count)
+      size += list.size
+      raise Error, "BLOCKMAP: more than #{BIAS - 1} words" if size >= BIAS
+
+      [offset, list]
+    end
+    # Each list's start in the table written: after the header, the cell
+    # offsets and the lists before it.
+    ends = lists.values.map(&:size).each_with_object([4 + cells]) { |length, acc| acc << (acc.last + length) }
+    starts = lists.keys.zip(ends).to_h
+    origin + [columns, rows] + offsets.map { starts.fetch(_1) } + lists.values.flatten
+  end
+
+  def block_list(words, offset, line_count)
+    raise Error, "BLOCKMAP: a cell's list at #{offset} is outside the lump" unless offset < words.size
+
+    stop = (offset...words.size).find { words[_1] == 0xFFFF } or raise Error, "BLOCKMAP: the list at #{offset} does not end"
+    list = words[offset...stop]
+    bad = list.find { _1 >= line_count } and raise Error, "BLOCKMAP: the list at #{offset} names linedef #{bad}"
+    list + [-1]
   end
 
   def check_ssectors(ssectors, seg_count)
