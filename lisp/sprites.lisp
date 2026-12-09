@@ -460,10 +460,31 @@ kills line under it, centred."
       (send w ':set-cursorpos (max x 0) (kills-top))
       (princ text w))))
 
+;;; Messages (hu_stuff.c): the last thing SAY was told, at the view's
+;;; top left for 4 seconds of play, in Doom's font when the front end's
+;;; pictures are loaded (lisp/menu.lisp), else in the window's.
+(defvar *tics* 0 "Tics run since play was set up (PLAY-SETUP in lisp/play.lisp).")
+(defvar *front-image* nil "The front end's pictures (FRONT-LOAD in lisp/menu.lisp), or NIL.")
+(defvar *messages-on* t "The menu's Messages option.")
+(defvar *message* nil "The message shown, a list of lines.")
+(defvar *message-until* 0 "The tic (*TICS*) the message goes away.")
+(defconst *message-tics* 140 "HU_MSGTIMEOUT: 4 seconds.")
+(defconst *death-message* '("You died. Press E to start again" "or Tab for the menu."))
+
+(defun say (text)
+  "Show the message TEXT (P_TouchSpecialThing's player->message), unless
+messages are off; return T."
+  (when *messages-on*
+    (setq *message* (list text) *message-until* (+ *tics* *message-tics*)))
+  t)
+
 (defcompiled draw-message ()
-  "On death, write how to start again white into the view buffer at its
-top left, where Doom shows its messages (HU_MSGX, HU_MSGY: the screen's
-corner), inset 2 screen pixels."
-  (when *p-dead*
-    (send *buffer* ':set-cursorpos 2 2)
-    (princ "YOU DIED: PRESS E TO START AGAIN" *buffer*)))
+  "Write the message, or on death how to start again, white into the view
+buffer at its top left, where Doom shows its messages (HU_MSGX,
+HU_MSGY: the screen's corner), inset 2 screen pixels."
+  (let ((lines (cond (*p-dead* *death-message*) ((< *tics* *message-until*) *message*))))
+    (cond ((null lines))
+          (*front-image* (front-message lines))
+          (t (do ((lines lines (cdr lines)) (y 2 (+ y (tv:sheet-line-height *buffer*)))) ((null lines))
+               (send *buffer* ':set-cursorpos 2 y)
+               (princ (string-upcase (car lines)) *buffer*))))))

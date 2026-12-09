@@ -188,6 +188,13 @@
 (defvar *weapon-state* 0 "The pistol: 0 ready, 1 to 4 Doom's S_PISTOL1 to S_PISTOL4.")
 (defvar *weapon-tics* 0) (defvar *refire* 0) (defvar *flash-tics* 0)
 (defvar *kills* 0) (defvar *monster-total* 0)
+(defvar *items* 0) (defvar *item-total* 0)
+(defvar *skill* 2 "gameskill: 0 I'm too young to die, 1 Hey, not too rough, 2 Hurt me plenty,
+3 Ultra-Violence, 4 Nightmare!")
+;;; The count items (MF_COUNTITEM) this game picks up: the health bonus,
+;;; the soul sphere and the berserk pack. Armor and the other power-ups
+;;; are not modeled, so they are left lying and not counted.
+(defconst *count-items* '(2014 2013 2023))
 
 ;;; Angles and distances
 
@@ -298,14 +305,22 @@ health, 50 bullets, the pistol ready. The random index starts at 0."
           *th-reaction* (make-array n) *th-threshold* (make-array n) *th-target* (make-array n)
           *th-ss* (make-array n) *th-cell* (make-array n) *th-bnext* (make-array n)
           *block-things* (make-array cells)
-          *th-count* 0 *prndindex* 0 *kills* 0 *monster-total* 0)
+          *th-count* 0 *prndindex* 0 *kills* 0 *monster-total* 0 *items* 0 *item-total* 0)
     (dotimes (i cells) (aset -1 *block-things* i)))
+  ;; P_SpawnMapThing: a single-player game spawns what is not for
+  ;; multiplayer only (16) and carries *SKILL*'s bit: 1 for the two
+  ;; easiest, 2 for Hurt me plenty, 4 for the two hardest.
   (dotimes (i (array-length *thing-type*))
-    (let ((th (spawn-thing (aref *thing-type* i) (aref *thing-x* i) (aref *thing-y* i)
-                           (aref *thing-angle* i))))
+    (let* ((flags (aref *thing-flags* i))
+           (th (and (zerop (logand flags 16))
+                    (not (zerop (logand flags (selectq *skill* ((0 1) 1) (2 2) (otherwise 4)))))
+                    (spawn-thing (aref *thing-type* i) (aref *thing-x* i) (aref *thing-y* i)
+                                 (aref *thing-angle* i)))))
       (when th
         (when (eq (aref *class-kind* (aref *th-class* th)) 'monster)
           (setq *monster-total* (1+ *monster-total*)))
+        (when (memq (aref *th-type* th) *count-items*)
+          (setq *item-total* (1+ *item-total*)))
         (when (plusp (aref *th-tics* th))
           (aset (1+ (remainder (p-random) (aref *th-tics* th))) *th-tics* th)))))
   (setq *p-health* 100 *p-ammo* 50 *p-dead* nil
@@ -350,24 +365,31 @@ the living player too. Things are as tall as the map, as in Doom."
     t))
 
 (defcompiled give-ammo (n)
-  "P_GiveAmmo for bullets: N more up to 200; NIL when the player has 200."
+  "P_GiveAmmo for bullets: N more up to 200, twice N on the easiest and
+hardest skills; NIL when the player has 200."
   (when (< *p-ammo* 200)
+    (if (memq *skill* '(0 4)) (setq n (* 2 n)))
     (setq *p-ammo* (min 200 (+ *p-ammo* n)))
     t))
 
 (defcompiled touch-special (th)
   "P_TouchSpecialThing for health and bullets: take item TH if it is within
-the player's reach in height and does the player good. The other items
-are left where they lie."
-  (let ((delta (- (aref *th-z* th) (ash *pz* -8))))
+the player's reach in height and does the player good, say so (SAY in
+lisp/sprites.lisp) and count it when it is a count item. The other
+items are left where they lie."
+  (let ((delta (- (aref *th-z* th) (ash *pz* -8))) (type (aref *th-type* th)))
     (when (and (not *p-dead*) (<= delta *player-height*) (>= delta -8))
-      (when (selectq (aref *th-type* th)
-              (2014 (setq *p-health* (min 200 (1+ *p-health*))) t)  ; health bonus
-              (2011 (give-body 10))                                 ; stimpack
-              (2012 (give-body 25))                                 ; medikit
-              (2007 (give-ammo (if (zerop (logand *mf-dropped* (aref *th-flags* th))) 10 5)))
-              (2048 (give-ammo 50))                                 ; box of bullets
+      (when (selectq type
+              (2014 (setq *p-health* (min 200 (1+ *p-health*))) (say "Picked up a health bonus."))
+              (2011 (and (give-body 10) (say "Picked up a stimpack.")))
+              (2012 (and (give-body 25) (say "Picked up a medikit.")))
+              (2013 (setq *p-health* (min 200 (+ *p-health* 100))) (say "Supercharge!"))
+              (2023 (setq *p-health* (max *p-health* 100)) (say "Berserk!"))
+              (2007 (and (give-ammo (if (zerop (logand *mf-dropped* (aref *th-flags* th))) 10 5))
+                         (say "Picked up a clip.")))
+              (2048 (and (give-ammo 50) (say "Picked up a box of bullets.")))
               (otherwise nil))
+        (if (memq type *count-items*) (setq *items* (1+ *items*)))
         (remove-thing th)))))
 
 ;;; Sight (p_sight.c): the line from one thing's eyes to another's box,
@@ -456,6 +478,8 @@ standing at (X1,Y1,Z1) see any of a thing of height H2 at (X2,Y2,Z2)?"
 (defcompiled damage-player (damage th)
   "P_DamageMobj of the player by monster TH: a push away from TH (mass
 100), and DAMAGE off the health; at 0 the player dies."
+  ;; The easiest skill halves the damage.
+  (if (zerop *skill*) (setq damage (ash damage -1)))
   (unless *p-dead*
     (let ((angle (point-to-angle (- (player-x) (aref *th-x* th)) (- (player-y) (aref *th-y* th))))
           (thrust (* damage 32)))  ; damage*(FRACUNIT>>3)*100/mass, in 1/256 units

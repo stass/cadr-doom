@@ -76,6 +76,8 @@
 ;;; here lines past 16 are not noted). *TM-THING* is the thing moving
 ;;; (tmthing): an index of lisp/things.lisp's tables, or -1 for the player.
 (defvar *tm-floor* 0) (defvar *tm-ceiling* 0) (defvar *tm-dropoff* 0)
+(defvar *tm-sector* 0 "The sector CHECK-POSITION's point is in.")
+(defvar *p-sector* 0 "The sector the player's centre is in (TRY-MOVE, HEIGHT-CLIP).")
 (defvar *tm-thing* -1)
 (defvar *spechit* (make-array 16))
 (defvar *spechit-count* 0)
@@ -90,22 +92,29 @@
 (defvar *loaded-tables* nil "*SECTOR-FLOOR*, *SECTOR-CEILING* and *LINE-SPECIAL* as loaded.")
 (defvar *loaded-copies* nil "Copies of *LOADED-TABLES* taken before play changed them.")
 
+;;; Exits and secrets (G_ExitLevel; P_PlayerInSpecialSector: PLAYER-IN-SPECIAL-SECTOR).
+(defvar *exit-kind* nil "NORMAL or SECRET once the player has used an exit, else NIL.")
+(defvar *secrets* 0 "Secret sectors the player has stood in.")
+(defvar *secret-total* 0 "Secret sectors (special 9) in the map.")
+
 (defun copy-table (table)
   (let ((copy (make-array (array-length table))))
     (copy-array-contents table copy)
     copy))
 
 (defun world-setup ()
-  "Put the map back as loaded, derive the per-line tables and stop every
-thinker."
-  (let ((tables (list *sector-floor* *sector-ceiling* *line-special*)))
+  "Put the map back as loaded, derive the per-line tables, stop every
+thinker, and count the secrets."
+  (let ((tables (list *sector-floor* *sector-ceiling* *line-special* *sector-special*)))
     (if (and *loaded-tables* (eq (first tables) (first *loaded-tables*)))
         (mapc (function copy-array-contents) *loaded-copies* tables)
         ;; A new DOOM-LOAD: keep its tables as they are now.
         (setq *loaded-tables* tables *loaded-copies* (mapcar (function copy-table) tables))))
   (setup-lines)
   (setq *sector-thinker* (make-array (array-length *sector-floor*))
-        *thinkers* nil))
+        *thinkers* nil *exit-kind* nil *secrets* 0 *secret-total* 0)
+  (dotimes (s (array-length *sector-special*))
+    (if (= (aref *sector-special* s) 9) (setq *secret-total* (1+ *secret-total*)))))
 
 (defcompiled setup-lines ()
   "P_LoadLineDefs: each line's deltas, box and slope type."
@@ -227,7 +236,7 @@ lines. The player picks up the items it touches (CHECK-THINGS)."
          (left (- x radius)) (right (+ x radius))
          (bottom (- y radius)) (top (+ y radius))
          (clear t))
-    (setq *tm-floor* (aref *sector-floor* sector) *tm-ceiling* (aref *sector-ceiling* sector)
+    (setq *tm-sector* sector *tm-floor* (aref *sector-floor* sector) *tm-ceiling* (aref *sector-ceiling* sector)
           *tm-dropoff* *tm-floor* *tm-thing* mover *spechit-count* 0)
     (setq clear (check-things x y radius mover))
     (do-block-lines (line left right bottom top clear)
@@ -244,7 +253,7 @@ height, or the floor there is more than a step up."
                 (>= (- (ash *tm-ceiling* 8) *pz*) (ash *player-height* 8))
                 (<= (- (ash *tm-floor* 8) *pz*) (ash *max-step* 8)))
            (let ((oldx (ash *px* -8)) (oldy (ash *py* -8)))
-             (setq *px* nx *py* ny *p-floor* *tm-floor* *p-ceiling* *tm-ceiling*)
+             (setq *px* nx *py* ny *p-floor* *tm-floor* *p-ceiling* *tm-ceiling* *p-sector* *tm-sector*)
              ;; Walking over a special line triggers it.
              (do ((n *spechit-count*)) ((zerop n))
                (setq n (1- n))
@@ -259,7 +268,7 @@ take the new floor and ceiling, ride a floor the player stands on, and
 return NIL when the player no longer fits."
   (let ((on-floor (= *pz* (ash *p-floor* 8))))
     (check-position (ash *px* -8) (ash *py* -8))
-    (setq *p-floor* *tm-floor* *p-ceiling* *tm-ceiling*)
+    (setq *p-floor* *tm-floor* *p-ceiling* *tm-ceiling* *p-sector* *tm-sector*)
     (cond (on-floor (setq *pz* (ash *p-floor* 8)))
           ((> (+ *pz* (ash *player-height* 8)) (ash *p-ceiling* 8))
            (setq *pz* (- (ash *p-ceiling* 8) (ash *player-height* 8)))))
@@ -358,6 +367,7 @@ held."
     (unless (zerop forward) (thrust *view-angle* forward))
     (unless (zerop side) (thrust (logand (- *view-angle* 1024) 4095) side)))
   (calc-height)
+  (if (< *secrets* *secret-total*) (player-in-special-sector))
   (cond ((not use) (setq *use-down* nil))
         ((not *use-down*) (setq *use-down* t) (use-lines)))
   (xy-movement (not (and (zerop forward) (zerop side))))
@@ -424,7 +434,9 @@ a closed line comes first."
             ;; S1 lifts lose their special (P_ChangeSwitchTexture, useAgain 0).
             ((memq special '(21 122))
              (when (do-plat line (if (= special 122) 8 4)) (aset 0 *line-special* line)))
-            ((memq special '(62 123)) (do-plat line (if (= special 123) 8 4)))))))
+            ((memq special '(62 123)) (do-plat line (if (= special 123) 8 4)))
+            ;; G_ExitLevel, G_SecretExitLevel: play stops after this tic.
+            ((memq special '(11 51)) (setq *exit-kind* (if (= special 51) 'secret 'normal)))))))
 
 (defcompiled cross-special-line (line)
   "P_CrossSpecialLine for the player: the door and lift lines. W1 lines
@@ -434,8 +446,18 @@ a closed line comes first."
           ((memq special '(3 75)) (do-door line 'close))
           ((memq special '(4 90)) (do-door line 'normal))
           ((memq special '(10 88)) (do-plat line 4))
-          ((memq special '(121 120)) (do-plat line 8)))
+          ((memq special '(121 120)) (do-plat line 8))
+          ((= special 52) (setq *exit-kind* 'normal))
+          ((= special 124) (setq *exit-kind* 'secret)))
     (when (memq special '(2 3 4 10 121)) (aset 0 *line-special* line))))
+
+(defcompiled player-in-special-sector ()
+  "P_PlayerInSpecialSector for secrets: standing on the floor of a sector
+of special 9 counts it, once."
+  (let ((sector *p-sector*))
+    (when (and (= (aref *sector-special* sector) 9) (= *pz* (ash (aref *sector-floor* sector) 8)))
+      (aset 0 *sector-special* sector)
+      (setq *secrets* (1+ *secrets*)))))
 
 (defcompiled lowest-around (sector heights)
   "P_FindLowestFloorSurrounding or P_FindLowestCeilingSurrounding, by

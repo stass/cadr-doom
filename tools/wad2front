@@ -1,0 +1,29 @@
+#!/usr/bin/env ruby
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+# frozen_string_literal: true
+
+# usage: wad2front [--notice COPYING] WAD OUT.pic
+#
+# Writes the front end's pictures of WAD (the title, the menus' and the
+# intermission's words, the small font) as the file lisp/menu.lisp loads
+# (tools/front.rb). --notice embeds a licence text (Freedoom's COPYING)
+# as comments, so the converted pictures carry it.
+
+require "optparse"
+require_relative "front"
+
+notice = nil
+OptionParser.new do |opts|
+  opts.banner = "usage: wad2front [--notice FILE] WAD OUT.pic"
+  opts.on("--notice FILE", "licence text to embed") { notice = File.read(_1, encoding: "UTF-8") }
+end.parse!
+abort "usage: wad2front [--notice FILE] WAD OUT.pic" unless ARGV.size == 2
+
+wad_path, out = ARGV
+begin
+  File.write(out, Front.front_file(File.binread(wad_path), source: File.basename(wad_path), notice: notice))
+rescue Wad::Error => e
+  abort "wad2front: #{wad_path}: #{e.message}"
+end
+warn "front: #{File.size(out)} bytes"

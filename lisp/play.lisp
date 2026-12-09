@@ -6,7 +6,8 @@
 ;;; lisp/things.lisp and (doom-load file). W and S move forward and back,
 ;;; A and D turn left and right, comma and period step left and right,
 ;;; E or Space uses (opens a door ahead; after death, starts again), F
-;;; fires the pistol, Q quits.
+;;; fires the pistol, Tab (or Alt Mode) stops play for the menu, Q quits.
+;;; Play also stops when the player uses an exit (*EXIT-KIND*).
 ;;;
 ;;; Each frame draws the view, then runs the tics (35 a second, as Doom)
 ;;; that the clock says have passed since the last frame, each with the
@@ -33,6 +34,7 @@
 
 (defvar *use-tapped* nil "E or Space was typed since the last tic ran.")
 (defvar *fire-tapped* nil "F was typed since the last tic ran.")
+(defvar *menu-tapped* nil "Tab or Alt Mode was typed: play stops for the menu.")
 
 (defcompiled drain-input ()
   "Throw away the characters typed so far; note a use key in
@@ -43,11 +45,12 @@ them, so a tap shorter than a frame still counts."
       ((null c) quit)
     (cond ((memq c '(#/q #/Q)) (setq quit t))
           ((memq c '(32 #/e #/E)) (setq *use-tapped* t))
-          ((memq c '(#/f #/F)) (setq *fire-tapped* t)))))
+          ((memq c '(#/f #/F)) (setq *fire-tapped* t))
+          ((memq c '(137 27)) (setq *menu-tapped* t)))))  ; Tab, Alt Mode (lisp/menu.lisp *KEY-TAB*)
 
 (defvar *tic-clock* 0 "TIME:MICROSECOND-TIME at the last frame.")
 (defvar *tic-rest* 0 "Microseconds since the last tic that ran.")
-(defvar *tics* 0 "Tics run since DOOM-PLAY started.")
+;;; *TICS*, the tics run since PLAY-SETUP, is in lisp/sprites.lisp (messages time out by it).
 
 (defcompiled elapsed-tics ()
   "The tics due since the last call, at most *MAX-TICS*."
@@ -62,12 +65,13 @@ them, so a tap shorter than a frame still counts."
     tics))
 
 (defcompiled play-loop ()
-  "Draw and run tics until Q; return the frames drawn. A tic runs the
+  "Draw and run tics until Q, the menu key or an exit; return the frames
+drawn. A tic runs the
 player (or, dead, P_DeathThink), the pistol and the things, in Doom's
 order (P_Ticker: players, then thinkers)."
-  (setq *tic-clock* (time:microsecond-time) *tic-rest* 0 *tics* 0 *use-tapped* nil *fire-tapped* nil)
+  (setq *tic-clock* (time:microsecond-time) *tic-rest* 0 *use-tapped* nil *fire-tapped* nil *menu-tapped* nil)
   (do ((frames 0 (1+ frames)) (quit nil))
-      ((or quit (key-down #/q)) frames)
+      ((or quit (key-down #/q) *menu-tapped* *exit-kind*) frames)
     (setq quit (drain-input))
     (render-view)
     (draw-overlay)
@@ -95,13 +99,14 @@ order (P_Ticker: players, then thinkers)."
 (defvar *play-time* 0 "Macroinstructions the last DOOM-PLAY took.")
 
 (defvar *start-x* 0) (defvar *start-y* 0) (defvar *start-angle* 0)
+(defvar *level-start* 0 "*TICS* when the level last started: its time is counted from there.")
 
 (defun play-restart ()
   "Start the level again (G_DoReborn): the map as loaded, its things, and
 the player at the start with Doom's health and bullets."
   (world-setup)
   (things-setup)
-  (setq *status-drawn* nil)
+  (setq *status-drawn* nil *level-start* *tics* *message-until* 0)
   (player-start *start-x* *start-y* *start-angle*)
   ;; G_PlayerReborn: a use key still down from the restart does not use.
   (setq *use-down* t))
@@ -110,13 +115,15 @@ the player at the start with Doom's health and bullets."
   "Set up play from player 1's start, or from (X,Y) facing DEGREES."
   (doom-setup)
   (doom-place 0 0)
+  (setq *tics* 0)
   (setq *start-x* (or x *view-x*) *start-y* (or y *view-y*)
         *start-angle* (if degrees (truncate (* degrees 4096) 360) *view-angle*))
   (play-restart))
 
 (defun doom-play (&optional x y degrees)
   "Play the loaded map from player 1's start, or from (X,Y) facing
-DEGREES, until Q, on the play window over the whole screen with the
+DEGREES, until Q (or the menu key, or an exit: DOOM-MAIN in
+lisp/level.lisp plays on from those), on the play window over the whole screen with the
 who-line blacked out; then give the screen back to the Listener."
   (play-setup x y degrees)
   ;; Keys typed while setting up do not act on the first frame.

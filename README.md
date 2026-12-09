@@ -29,15 +29,20 @@ and for the Freedoom levels' BSD-3-Clause licence).
 | `lisp/things.lisp` | things: monsters and their AI, items, obstacles, the pistol, health and ammo |
 | `lisp/sprites.lisp` | loads the outline pictures; draws things clipped by the walls, the pistol and the status bar |
 | `lisp/play.lisp` | playing the map: keys, tics, `(doom-play)` |
-| `lisp/doom.lisp` | the entry file: loads the renderer, the world, the things, the player and E1M1, and starts play |
+| `lisp/menu.lisp` | the front end: the title screen, Doom's menus and its small font |
+| `lisp/level.lisp` | the game: title, menu and play, map after map, with the intermission between |
+| `lisp/doom.lisp` | the entry file: loads the renderer, the world, the things, the player and the front end, and shows the title |
 | `tools/wad2map`, `tools/wad.rb` | converts a map of a Doom WAD to the map file the guest loads |
 | `tools/wad2sprites`, `tools/sprites.rb` | converts the sprites a map uses, and the pistol, to outline pictures the guest loads |
 | `tools/sprite-sheet`, `tools/sprite_sheet.rb` | draws a map's converted pictures at all sizes into a PNG contact sheet, to judge the conversion without the guest |
+| `tools/wad2front`, `tools/front.rb` | converts the title, the menus' and the intermission's pictures and the small font to one-bit pictures the guest loads |
 | `tools/status_bar.rb` | draws the status bar's pictures (frame, labels, digits) and dithers its faces, for the sprite file |
-| `test/wad_test.rb`, `test/sprites_test.rb`, `test/sprite_sheet_test.rb`, `test/status_bar_test.rb` | the converters' tests (`ruby test/wad_test.rb`, and so on) |
+| `test/wad_test.rb`, `test/sprites_test.rb`, `test/sprite_sheet_test.rb`, `test/status_bar_test.rb`, `test/front_test.rb` | the converters' tests (`ruby test/wad_test.rb`, and so on) |
 | `tools/run-on-lispm` | runs a Lisp file on the emulated machine, headless, and saves the screen |
 | `tools/events.mjs` | writes the key-event log `run-on-lispm` replays |
 | `tools/check-play` | plays E1M1 headless: a walk, a wall, a closed and an opened door, a fight; checks where the player stops, that a monster dies and that monsters hurt, and saves the views |
+| `tools/check-front` | runs the title, the menus, a new game, a pickup message, E1M1's exit, the intermission and E1M2 headless; checks the map, skill and message each ends on, and saves the screens |
+| `docs/front.md` | the title, the menus, skills, messages, exits and the intermission |
 | `docs/stage1.md` | what the speed and input tests found |
 | `docs/levels.md` | Freedoom, the converter, the renderer and what it costs |
 | `docs/play.md` | collision, movement, doors and lifts, things, monsters and shooting, the game clock, and what they cost |
@@ -131,9 +136,13 @@ up; `(play-screen-off)` gives the screen back to the Listener.
 
 `lisp/doom.lisp` is the whole game in one form: it loads the renderer
 (`lisp/render.lisp`), the world (`lisp/world.lisp`), the things
-(`lisp/things.lisp`), the player (`lisp/play.lisp`) and the map
-`e1m1.map` from `OZ: /upload/` and starts from player 1's start, at
-Doom's third skill, "Hurt me plenty".
+(`lisp/things.lisp`), the player (`lisp/play.lisp`), the front end
+(`lisp/menu.lisp`, `lisp/level.lisp`) and its pictures `front.pic`
+from `OZ: /upload/`, and shows Freedoom's title. A key opens Doom's
+menu: New Game, then a skill, starts E1M1; Read This! lists the keys.
+Each map's exit leads to the intermission (kills, items, secrets, time
+and par) and the next map, loaded from `e1mN.map` and `e1mN.spr` on
+`OZ: /upload/`. `docs/front.md` has the details.
 
 | Key | |
 | --- | --- |
@@ -142,7 +151,11 @@ Doom's third skill, "Hurt me plenty".
 | `,` `.` | step left, right |
 | E or Space | use: open the door ahead (within 64 units), or work a lift's switch; after death, start again |
 | F | fire the pistol (hold to keep firing) |
+| Tab | the menu, over the paused game (the page keeps Escape; Alt Mode works too) |
 | Q | quit: the Listener comes back, cleared |
+
+In the menus W and S (or I and K) move, Return (or Space or E) chooses,
+Tab or Backspace goes back, and Y answers a question.
 
 Walls block the player as in Doom (a 16-unit radius, steps up to 24
 units, a 56-unit gap to pass), and the player slides along them.
@@ -166,10 +179,13 @@ deterministic `lm` run (`run-on-lispm`) it counts macroinstructions.
 
 On the webcadr page (it starts at the Listener, logged in):
 
-1. Make `e1m1.map` and `e1m1.spr` as `docs/levels.md` says (Freedoom is
-   not in this repository).
+1. Make `e1m1.map` and `e1m1.spr` (and the next maps' pairs, as many
+   as you want to play) as `docs/levels.md` says, and `front.pic` with
+   `tools/wad2front --notice COPYING.txt freedoom1.wad front.pic`
+   (Freedoom is not in this repository).
 2. Upload `lisp/render.lisp`, `lisp/world.lisp`, `lisp/things.lisp`,
-   `lisp/sprites.lisp`, `lisp/play.lisp`, `lisp/doom.lisp`, `e1m1.map`
+   `lisp/sprites.lisp`, `lisp/play.lisp`, `lisp/menu.lisp`,
+   `lisp/level.lisp`, `lisp/doom.lisp`, `front.pic`, `e1m1.map`
    and `e1m1.spr` with the page's Upload command; uploaded files appear on
    the file server under `OZ: /upload/` (webcadr's
    `docs/things-to-try.md`, item 27).
@@ -180,7 +196,9 @@ On the webcadr page (it starts at the Listener, logged in):
    under it.
 
 `tools/web-bundle MAP SPR OUTDIR` gathers the same files, `doom.lisp`,
-the files it loads, `NOTICE` and `COPYING`, into OUTDIR; a webcadr
+the files it loads (with `front.pic` from beside MAP), E1M1's MAP and
+SPR, the later maps' `e1mN.map` and `e1mN.spr` found beside MAP,
+`NOTICE` and `COPYING`, into OUTDIR; a webcadr
 build given that directory as `LM_DOOM` offers Doom under Demos, where
 one click uploads the files and types the `load`.
 

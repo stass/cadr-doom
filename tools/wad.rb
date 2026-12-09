@@ -68,7 +68,7 @@ module Wad
                     :node_child, :sector_floor, :sector_ceiling, :sector_tag, :sector_sky,
                     :line_v1, :line_v2, :line_flags, :line_special, :line_tag,
                     :line_front, :line_back, :blockmap, :bsp_root, :player_start,
-                    :thing_type, :thing_x, :thing_y, :thing_angle, :thing_flags)
+                    :thing_type, :thing_x, :thing_y, :thing_angle, :thing_flags, :sector_special)
 
   module_function
 
@@ -87,8 +87,10 @@ module Wad
   end
 
   # The map named NAME (the last marker of that name wins, as in Doom's
-  # W_GetNumForName) as a Map, with the things spawned at SKILL.
-  def read_map(bytes, name, skill: SK_MEDIUM)
+  # W_GetNumForName) as a Map, with the things spawned at SKILL, or with
+  # those of every skill when SKILL is nil (the guest picks by their
+  # flags).
+  def read_map(bytes, name, skill: nil)
     lumps = directory(bytes)
     marker = lumps.rindex { _1.name == name } or raise Error, "no map #{name}"
     parts = MAP_LUMPS.each_with_index.to_h do |lump_name, i|
@@ -150,7 +152,8 @@ module Wad
       bsp_root: bsp_root(nodes, ssectors),
       player_start: start,
       thing_type: things.map { _1[:type] }, thing_x: things.map { _1[:x] }, thing_y: things.map { _1[:y] },
-      thing_angle: things.map { _1[:angle] }, thing_flags: things.map { _1[:flags] }
+      thing_angle: things.map { _1[:angle] }, thing_flags: things.map { _1[:flags] },
+      sector_special: sectors.map { _1[:special] }
     )
   end
 
@@ -294,12 +297,12 @@ module Wad
   # The things P_SpawnMapThing spawns in a single-player game at SKILL:
   # not the starts, not the multiplayer-only ones, and only those whose
   # option bits name the skill (bit 1 for sk_baby and sk_easy, 2 for
-  # sk_medium, 4 for sk_hard and sk_nightmare). The guest decides what
-  # each type is.
+  # sk_medium, 4 for sk_hard and sk_nightmare); with SKILL nil, those of
+  # any skill. The guest decides what each type is.
   def spawned_things(things, skill)
-    raise Error, "skill #{skill.inspect}" unless (SK_BABY..SK_NIGHTMARE).cover?(skill)
+    raise Error, "skill #{skill.inspect}" unless skill.nil? || (SK_BABY..SK_NIGHTMARE).cover?(skill)
 
-    bit = skill_bit(skill)
+    bit = skill.nil? ? 7 : skill_bit(skill)
     things.reject { START_TYPES.include?(_1[:type]) || _1[:flags].anybits?(MTF_NOTSINGLE) || _1[:flags].nobits?(bit) }
   end
 

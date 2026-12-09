@@ -70,6 +70,7 @@
 (defvar *line-tag*) (defvar *line-front*) (defvar *line-back*) (defvar *blockmap*)
 (defvar *thing-type*) (defvar *thing-x*) (defvar *thing-y*) (defvar *thing-angle*)
 (defvar *thing-flags*)
+(defvar *sector-special*) ; Doom's sector specials: 9 marks a secret
 
 ;;; The frame being drawn.
 (defvar *frame-number* 0)
@@ -721,7 +722,7 @@ Listener, cleared."
     *node-bbox* *node-child* *sector-floor* *sector-ceiling* *sector-tag* *sector-sky*
     *line-v1* *line-v2* *line-flags* *line-special* *line-tag* *line-front* *line-back*
     *blockmap* *bsp-root* *player-start*
-    *thing-type* *thing-x* *thing-y* *thing-angle* *thing-flags*))
+    *thing-type* *thing-x* *thing-y* *thing-angle* *thing-flags* *sector-special*))
 
 (defvar *load-sum* 0 "The sum of the numbers loaded; the file ends with *CHECKSUM*, that sum modulo 2^17.")
 
@@ -781,6 +782,10 @@ took and the sum of its numbers to OZ: //download//load.text."
     ;; The things' tables run in parallel, and the blockmap's grid sizes
     ;; the tables lisp/things.lisp makes from it (tools/wad2map writes at
     ;; most 256 cells each way).
+    (let ((n (array-length *sector-floor*)))
+      (unless (and (= n (array-length *sector-ceiling*)) (= n (array-length *sector-tag*))
+                   (= n (array-length *sector-sky*)) (= n (array-length *sector-special*)))
+        (ferror nil "Map file: the sector tables differ in length")))
     (let ((n (array-length *thing-type*)))
       (unless (and (= n (array-length *thing-x*)) (= n (array-length *thing-y*))
                    (= n (array-length *thing-angle*)) (= n (array-length *thing-flags*)))

@@ -62,12 +62,14 @@ the side tests multiply a line's delta by a distance, which is a bignum
 
 ## Things
 
-`tools/wad2map` writes the things `P_SpawnMapThing` (p_mobj.c) spawns
-in a single-player game at Doom's third skill, "Hurt me plenty"
-(`sk_medium`): not the player and deathmatch starts (types 1 to 4 and
-11), not those flagged multiplayer-only (16), and only those whose
-option bits include 2. Freedoom's E1M1 has 209: 29 monsters (4
-zombiemen, 10 shotgun guys, 10 imps, 5 demons), items and obstacles.
+`tools/wad2map` writes the things `P_SpawnMapThing` (p_mobj.c) might
+spawn in a single-player game: not the player and deathmatch starts
+(types 1 to 4 and 11), not those flagged multiplayer-only (16), each
+with its option bits. `THINGS-SETUP` spawns those whose bits include
+the skill's (`*SKILL*`, the menu's choice; `docs/front.md`): at Doom's
+third skill, "Hurt me plenty" (`sk_medium`), those with bit 2.
+Freedoom's E1M1 then has 209: 29 monsters (4 zombiemen, 10 shotgun
+guys, 10 imps, 5 demons), items and obstacles.
 `lisp/things.lisp` translates:
 
 | Doom (linuxdoom-1.10) | Here | |
@@ -151,8 +153,9 @@ The screen is 768 by 963 pixels. The view and the bar, 668 rows
 together, are centred on the main screen (the 939 rows above the
 who-line), with a white rule 4 rows above the view and one 4 rows
 under the bar, so they read as one framed picture; the kills are a text
-line centred under the lower rule. On death, how to start again is
-written at the view's top left, where Doom shows its messages. During
+line centred under the lower rule. Messages (an item picked up; on
+death, how to start again) are written at the view's top left, where
+Doom shows its messages (`docs/front.md`). During
 play the who-line (the clock, the user and the process state at the
 foot of the screen) is stopped with `TV:INHIBIT-WHO-LINE` and blacked
 out; however play ends, `doom-play`'s `unwind-protect` puts the flag
@@ -258,8 +261,8 @@ bar, drawn when they change.
   spawned (`lastlook`), for sounds (seeing, active, dying) and for the
   player's pain; none of those happen here, so the same play draws a
   different sequence than Doom's.
-* **The player** picks up only health and bullets; no armor, keys or
-  other weapons.
+* **The player** picks up only health (with the soul sphere and the
+  berserk pack's health) and bullets; no armor, keys or other weapons.
 * **Sight** has no REJECT table, so every check walks the BSP along the
   line of sight; it is `P_CheckSight`'s own walk otherwise.
 

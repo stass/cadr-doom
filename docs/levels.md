@@ -31,8 +31,10 @@ ruby test/wad_test.rb && ruby test/sprites_test.rb
 ```
 
 The map file holds a table of the sectors open to the sky
-(`*SECTOR-SKY*`, ceiling flat `F_SKY1`); a map file without it does not
-load. `tools/wad2sprites` writes the sprite file
+(`*SECTOR-SKY*`, ceiling flat `F_SKY1`), the things of every skill with
+their option bits (the guest picks the skill's, `docs/front.md`) and
+the sectors' specials (`*SECTOR-SPECIAL*`: 9 marks a secret); a map
+file without those tables does not load. `tools/wad2sprites` writes the sprite file
 `docs/play.md` ("Drawing") describes: the pictures of the thing types
 the map uses, the monsters and the pistol, as outlines.
 

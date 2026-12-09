@@ -1,0 +1,114 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# Runs the front end headless with a key script per check and saves the
+# screen (docs/front.md, "Checks"):
+#
+#   title    (doom-main): the title screen
+#   menu     then a key: the main menu
+#   skill    then Return: New Game's skill menu
+#   help     the main menu, S twice and Return: Read This!
+#   newgame  New Game, S and Return (Ultra-Violence): E1M1's start
+#   pickup   (doom-game 1 -160 208 270): walk south onto a health bonus;
+#            its message must be the last one
+#   inter    (doom-game 1 -360 1296 180): use E1M1's exit switch; the
+#            intermission's counts
+#   exit     the same, then keys through the intermission: E1M2's start
+#
+# The newgame, pickup and exit checks also run once more and quit with Q,
+# then write game.text (DOOM-GAME-REPORT): the map, the skill, the counts
+# and the last message, which the checks read.
+#
+# usage: tools/check-front DIR
+# DIR holds front.pic, e1m1.map, e1m1.spr, e1m2.map and e1m2.spr. Screens
+# go to $DOOM_SCRATCH/shots/front-NAME.png (default scratch/shots).
+
+set -eu
+
+[ $# -eq 1 ] && [ -d "$1" ] || { echo "usage: tools/check-front DIR" >&2; exit 2; }
+dir=$(cd "$1" && pwd)
+for f in front.pic e1m1.map e1m1.spr e1m2.map e1m2.spr; do
+  [ -f "$dir/$f" ] || { echo "check-front: no $dir/$f" >&2; exit 2; }
+done
+cd "$(dirname "$0")/.."
+SCRATCH=${DOOM_SCRATCH:-$PWD/scratch}
+shots=$SCRATCH/shots
+mkdir -p "$shots"
+out=$(mktemp -d "$SCRATCH/check-front.XXXXXX")
+
+# Loading and compiling everything and the front pictures takes under
+# LOAD boundaries after the form is typed; the keys start after that. A
+# map and its sprites take under MAP more to load (E1M2 is given twice
+# that); keys typed while a map loads are thrown away.
+LOAD=${LOAD:-150000000}
+MAP=${MAP:-100000000}
+tap() { echo "-k @hold=$1,100000 -k @wait=${2:-3000000}"; }
+start_title="(doom-main)"
+keys_title=""
+start_menu="(doom-main)"
+keys_menu="$(tap Space)"
+start_skill="(doom-main)"
+keys_skill="$(tap Space) $(tap Return)"
+start_help="(doom-main)"
+keys_help="$(tap Space) $(tap S) $(tap S) $(tap Return)"
+start_newgame="(doom-main)"
+keys_newgame="$(tap Space) $(tap Return) $(tap S) $(tap Return $MAP) -k @hold=W,1500000"
+start_pickup="(doom-game 1 -160 208 270)"
+keys_pickup="-k @wait=$MAP -k @hold=W,1000000"
+# Its screen is taken soon after, while the message (4 seconds) shows.
+after_pickup=500000
+start_exit="(doom-game 1 -360 1296 180)"
+start_inter="(doom-game 1 -360 1296 180)"
+keys_inter="-k @wait=$MAP $(tap E 12000000)"
+keys_exit="-k @wait=$MAP $(tap E 12000000) $(tap Space) $(tap Space 4000000) -k @wait=$MAP -k @wait=$MAP -k @hold=W,500000"
+# Q leaves play; the report is typed once the Listener has the keys back.
+quit="-k @hold=Q,300000 -k @wait=3000000 -k (progn(doom-game-report)(sys:%halt)) -k @hold=Return,20000"
+
+run() {
+  # $1: the form that starts the game, $2: the key directives (word-split
+  # on purpose), $3: boundaries to run after them, $4: the screen.
+  form="(progn (load \"OZ: //upload//world.lisp\") (load \"OZ: //upload//things.lisp\")"
+  form="$form (load \"OZ: //upload//sprites.lisp\") (load \"OZ: //upload//play.lisp\")"
+  form="$form (load \"OZ: //upload//menu.lisp\") (load \"OZ: //upload//level.lisp\")"
+  form="$form (front-load \"OZ: //upload//front.pic\") $1)"
+  # shellcheck disable=SC2086
+  tools/run-on-lispm -u lisp/world.lisp -u lisp/things.lisp -u lisp/sprites.lisp -u lisp/play.lisp \
+    -u lisp/menu.lisp -u lisp/level.lisp -u "$dir/front.pic" \
+    -u "$dir/e1m1.map" -u "$dir/e1m1.spr" -u "$dir/e1m2.map" -u "$dir/e1m2.spr" \
+    -k @wait=$LOAD $2 -b "$3" -o "$4" lisp/render.lisp "$form"
+}
+set -f
+# CHECKS picks some of them, e.g. CHECKS="pickup exit".
+checks=${CHECKS:-"title menu skill help newgame pickup inter exit"}
+reports=
+for c in newgame pickup exit; do
+  case " $checks " in (*" $c "*) reports="$reports $c" ;; esac
+done
+pids=
+for c in $checks; do
+  eval "start=\$start_$c keys=\$keys_$c after=\${after_$c:-3000000}"
+  run "$start" "$keys" "$after" "$shots/front-$c.png" > "$out/$c" 2>&1 &
+  pids="$pids $!"
+  case " $reports " in
+    *" $c "*) run "$start" "$keys $quit" 20000000 "$shots/front-$c-quit.png" > "$out/$c-quit" 2>&1 &
+      pids="$pids $!" ;;
+  esac
+done
+failed=0
+for pid in $pids; do wait "$pid" || failed=1; done
+[ $failed -eq 0 ] || { echo "check-front: a run failed; see $out" >&2; exit 1; }
+
+for c in $reports; do
+  report=$(tail -1 "$out/$c-quit")/download/game.text
+  [ -f "$report" ] || { echo "check-front: $c did not quit; see $out" >&2; failed=1; continue; }
+  echo "$c: $(tr '\n' ' ' < "$report")"
+  case $c in
+    newgame) grep -q "^map E1M1 skill 3 " "$report" || { echo "check-front: newgame: not E1M1 at skill 3" >&2; failed=1; } ;;
+    pickup) grep -q "^message Picked up a health bonus.$" "$report" || { echo "check-front: pickup: no message" >&2; failed=1; }
+      grep -Eq " items [1-9][0-9]* of " "$report" || { echo "check-front: pickup: the bonus was not counted" >&2; failed=1; } ;;
+    exit) grep -q "^map E1M2 " "$report" || { echo "check-front: exit: E1M2 not reached" >&2; failed=1; } ;;
+  esac
+done
+echo "screens: $shots/front-{title,menu,skill,help,newgame,pickup,inter,exit}.png; logs: $out"
+exit $failed
