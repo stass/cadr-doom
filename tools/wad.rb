@@ -9,7 +9,8 @@
 # maplinedef_t, mapsidedef_t, mapvertex_t, mapseg_t, mapsubsector_t,
 # mapnode_t, mapsector_t), all little-endian. The derived seg fields
 # (front and back sector) follow p_setup.c P_LoadSegs, the linedef
-# sectors P_LoadLineDefs and the blockmap P_LoadBlockMap.
+# sectors P_LoadLineDefs, the blockmap P_LoadBlockMap, and the things
+# written are those p_mobj.c P_SpawnMapThing spawns.
 #
 # A WAD is untrusted input: every lump offset and size, record count and
 # cross-reference is checked before use, and a map that breaks a check
@@ -41,6 +42,15 @@ module Wad
   SUBSECTOR_BIT = 0x8000      # NF_SUBSECTOR in a node child
   TWO_SIDED = 4               # ML_TWOSIDED linedef flag
   PLAYER1_START = 1           # thing type
+  # Thing types P_SpawnMapThing does not spawn as things: the player
+  # starts (1-4) and the deathmatch starts (11).
+  START_TYPES = [1, 2, 3, 4, 11].freeze
+  MTF_NOTSINGLE = 16          # a thing only for multiplayer games
+  # gameskill values (doomdef.h skill_t); the menu's third skill, "Hurt
+  # me plenty", is sk_medium.
+  SK_BABY = 0
+  SK_MEDIUM = 2
+  SK_NIGHTMARE = 4
   MAX_LUMPS = 65_536
   # The renderer rotates map-unit differences by sines scaled 2^10 and
   # needs every product inside a 25-bit fixnum: differences below 2^14.
@@ -55,7 +65,8 @@ module Wad
                     :node_x, :node_y, :node_dx, :node_dy, :node_bbox,
                     :node_child, :sector_floor, :sector_ceiling, :sector_tag,
                     :line_v1, :line_v2, :line_flags, :line_special, :line_tag,
-                    :line_front, :line_back, :blockmap, :bsp_root, :player_start)
+                    :line_front, :line_back, :blockmap, :bsp_root, :player_start,
+                    :thing_type, :thing_x, :thing_y, :thing_angle, :thing_flags)
 
   module_function
 
@@ -74,8 +85,8 @@ module Wad
   end
 
   # The map named NAME (the last marker of that name wins, as in Doom's
-  # W_GetNumForName) as a Map.
-  def read_map(bytes, name)
+  # W_GetNumForName) as a Map, with the things spawned at SKILL.
+  def read_map(bytes, name, skill: SK_MEDIUM)
     lumps = directory(bytes)
     marker = lumps.rindex { _1.name == name } or raise Error, "no map #{name}"
     parts = MAP_LUMPS.each_with_index.to_h do |lump_name, i|
@@ -87,7 +98,7 @@ module Wad
     lump = lumps[marker + BLOCKMAP_AT]
     raise Error, "#{name}: expected BLOCKMAP, found #{lump&.name.inspect}" unless lump&.name == "BLOCKMAP"
 
-    build_map(name, parts, blockmap(bytes, lump, parts["LINEDEFS"].size))
+    build_map(name, parts, blockmap(bytes, lump, parts["LINEDEFS"].size), skill)
   end
 
   def records(bytes, lump)
@@ -106,7 +117,7 @@ module Wad
     raise Error, "#{what}: bytes #{offset}+#{size} outside the #{bytes.bytesize}-byte file"
   end
 
-  def build_map(name, parts, blockmap)
+  def build_map(name, parts, blockmap, skill)
     vertexes, segs, ssectors, nodes, sectors = parts.values_at("VERTEXES", "SEGS", "SSECTORS", "NODES", "SECTORS")
     lines = parts["LINEDEFS"].each_with_index.map { line_sides(_1, _2, parts) }
     sides = segs.each_with_index.map { seg_sides(_1, _2, parts) }
@@ -114,7 +125,8 @@ module Wad
     children = nodes.each_with_index.flat_map { |node, i| node.values_at(:right, :left).map { node_child(_1, i, ssectors.size) } }
     check_depth(children)
     start = player_start(parts["THINGS"])
-    check_extent(vertexes, nodes, start)
+    things = spawned_things(parts["THINGS"], skill)
+    check_extent(vertexes, nodes, [start] + things.map { _1.values_at(:x, :y) })
     Map.new(
       name: name,
       vertex_x: vertexes.map { _1[:x] }, vertex_y: vertexes.map { _1[:y] },
@@ -133,7 +145,9 @@ module Wad
       line_front: lines.map(&:first), line_back: lines.map(&:last),
       blockmap: blockmap,
       bsp_root: bsp_root(nodes, ssectors),
-      player_start: start
+      player_start: start,
+      thing_type: things.map { _1[:type] }, thing_x: things.map { _1[:x] }, thing_y: things.map { _1[:y] },
+      thing_angle: things.map { _1[:angle] }, thing_flags: things.map { _1[:flags] }
     )
   end
 
@@ -274,9 +288,31 @@ module Wad
     thing.values_at(:x, :y, :angle)
   end
 
-  def check_extent(vertexes, nodes, start)
-    xs = vertexes.map { _1[:x] } + nodes.flat_map { _1.values_at(:x, :rl, :rr, :ll, :lr) } + [start[0]]
-    ys = vertexes.map { _1[:y] } + nodes.flat_map { _1.values_at(:y, :rt, :rb, :lt, :lb) } + [start[1]]
+  # The things P_SpawnMapThing spawns in a single-player game at SKILL:
+  # not the starts, not the multiplayer-only ones, and only those whose
+  # option bits name the skill (bit 1 for sk_baby and sk_easy, 2 for
+  # sk_medium, 4 for sk_hard and sk_nightmare). The guest decides what
+  # each type is.
+  def spawned_things(things, skill)
+    raise Error, "skill #{skill.inspect}" unless (SK_BABY..SK_NIGHTMARE).cover?(skill)
+
+    bit = skill_bit(skill)
+    things.reject { START_TYPES.include?(_1[:type]) || _1[:flags].anybits?(MTF_NOTSINGLE) || _1[:flags].nobits?(bit) }
+  end
+
+  def skill_bit(skill)
+    case skill
+    in SK_BABY then 1
+    in SK_NIGHTMARE then 4
+    else 1 << (skill - 1)
+    end
+  end
+
+  # POINTS: [x, y] pairs that must lie inside the extent too (the player
+  # start and the things).
+  def check_extent(vertexes, nodes, points)
+    xs = vertexes.map { _1[:x] } + nodes.flat_map { _1.values_at(:x, :rl, :rr, :ll, :lr) } + points.map(&:first)
+    ys = vertexes.map { _1[:y] } + nodes.flat_map { _1.values_at(:y, :rt, :rb, :lt, :lb) } + points.map(&:last)
     [xs, ys].zip(%w[x y]).each do |values, axis|
       extent = values.max - values.min
       raise Error, "map is #{extent} units across in #{axis}, limit #{MAX_EXTENT - 1}" if extent >= MAX_EXTENT

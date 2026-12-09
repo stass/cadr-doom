@@ -193,6 +193,48 @@ class WadTest < Minitest::Test
     assert_match(/across in x/, error.message)
   end
 
+  # x y angle type flags
+  THINGS = [[64, 128, 90, 1, 7], [32, 32, 45, 3004, 7], [40, 40, 0, 3001, 4], [48, 48, 0, 9, 2],
+            [56, 56, 0, 2014, 1], [60, 60, 0, 2007, 7 | 16], [70, 70, 0, 11, 7], [80, 80, 0, 2, 7],
+            [90, 90, 270, 3002, 8 | 2]].freeze
+
+  def test_things_for_hurt_me_plenty_skip_starts_multiplayer_and_other_skills
+    m = map(things: THINGS)
+    assert_equal [3004, 9, 3002], m.thing_type
+    assert_equal [32, 48, 90], m.thing_x
+    assert_equal [32, 48, 90], m.thing_y
+    assert_equal [45, 0, 270], m.thing_angle
+    assert_equal [7, 2, 10], m.thing_flags
+  end
+
+  def test_things_follow_the_skill_bits_of_p_spawn_map_thing
+    types = ->(skill) { Wad.read_map(wad(lumps(things: THINGS)), "E1M1", skill: skill).thing_type }
+    assert_equal [3004, 2014], types.call(Wad::SK_BABY)
+    assert_equal [3004, 2014], types.call(1)
+    assert_equal [3004, 3001], types.call(3)
+    assert_equal [3004, 3001], types.call(Wad::SK_NIGHTMARE)
+  end
+
+  def test_unknown_skill_is_refused
+    assert_raises(Wad::Error) { Wad.read_map(wad(lumps), "E1M1", skill: 5) }
+  end
+
+  def test_things_reach_the_map_file_and_its_checksum
+    m = map(things: THINGS)
+    text = Wad.to_map(m, source: "t")
+    assert_includes text, "*THING-TYPE* #{Wad.encode(3)}\n#{[3004, 9, 3002].map { Wad.encode(_1) }.join}\n"
+    assert_equal 3689 + [3004, 9, 3002, 32, 48, 90, 32, 48, 90, 45, 0, 270, 7, 2, 10].sum, Wad.checksum(m)
+  end
+
+  def test_thing_outside_the_extent_is_refused
+    error = assert_raises(Wad::Error) { map(things: [[64, 128, 90, 1, 7], [-20_000, 0, 0, 3004, 7]]) }
+    assert_match(/units across in x/, error.message)
+  end
+
+  def test_starts_outside_the_skill_still_give_the_player_start
+    assert_equal [64, 128, 90], map(things: [[64, 128, 90, 1, 0]]).player_start
+  end
+
   def test_missing_player_start_is_rejected
     assert_raises(Wad::Error) { map(things: [[0, 0, 0, 2, 7]]) }
   end

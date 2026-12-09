@@ -13,11 +13,17 @@
 #   open    the same, but tap E and wait: the door's ceiling must be up
 #           at -12 (the lowest ceiling around it, less 4)
 #   door    then walk on: it must get through the door to x > 576
+#   fight   from (560, 240) facing the zombieman at (752, 336) 27 degrees
+#           to the north-east: hold F; a monster must die
+#   hurt    the same, but stand still: the zombiemen wake on seeing the
+#           player and shoot; the player's health must drop below 100
 #
 # Each check is two runs of the same key script: one cut short after the
 # keys, whose screen is the view (a run saves only its last screen), and
 # one that then quits with Q and writes play.text: frames, tics, where
-# the player stood and the moving doors and lifts. The emulator is
+# the player stood, the moving doors and lifts, the player's health,
+# bullets and kills, and each monster's place, health and whether it is
+# alive. The emulator is
 # deterministic, so the two agree up to where they stop. Its clock counts
 # macroinstructions, so a hold of N boundaries is N microseconds of game
 # time: tics follow the hold, not the frames drawn.
@@ -41,8 +47,10 @@ mkdir -p "$shots"
 out=$(mktemp -d "$SCRATCH/check-play.XXXXXX")
 
 # Each check: where doom-play starts (empty: player 1's start; else X Y
-# DEGREES) and the keys. Loading and compiling takes about 25 million
-# boundaries; the keys start 35 million after the form is typed.
+# DEGREES) and the keys. Loading and compiling takes about 32 million
+# boundaries and setting up play 7 million; the keys start 50 million
+# after the form is typed. The fight and hurt checks also check that
+# play ran long enough, so keys sent before play began fail loudly.
 start_walk=""
 keys_walk="-k @hold=W,2200000 -k @hold=A,830000 -k @hold=W,300000"
 start_wall="-416 256 90"
@@ -53,19 +61,24 @@ start_open="496 712 0"
 keys_open="-k @hold=E,100000 -k @wait=2000000"
 start_door="496 712 0"
 keys_door="-k @hold=E,100000 -k @wait=2000000 -k @hold=W,1500000"
+start_fight="560 240 27"
+keys_fight="-k @hold=F,3000000"
+start_hurt="560 240 27"
+keys_hurt="-k @wait=6000000"
 quit="-k @hold=Q,300000 -k (progn(doom-play-report)(sys:%halt)) -k @hold=Return,20000"
 
 play() {
   # $1: doom-play's arguments, $2: the key directives (word-split on
   # purpose), $3: boundaries to run after them, $4: the screen.
-  form="(progn (load \"OZ: //upload//world.lisp\") (load \"OZ: //upload//play.lisp\")"
+  form="(progn (load \"OZ: //upload//world.lisp\") (load \"OZ: //upload//things.lisp\")"
+  form="$form (load \"OZ: //upload//play.lisp\")"
   form="$form (doom-load \"OZ: //upload//e1m1.map\" nil) (doom-play $1))"
   # shellcheck disable=SC2086
-  tools/run-on-lispm -u lisp/world.lisp -u lisp/play.lisp -u "$map" \
-    -k @wait=35000000 $2 -b "$3" -o "$4" lisp/render.lisp "$form"
+  tools/run-on-lispm -u lisp/world.lisp -u lisp/things.lisp -u lisp/play.lisp -u "$map" \
+    -k @wait=50000000 $2 -b "$3" -o "$4" lisp/render.lisp "$form"
 }
 set -f
-checks="walk wall closed open door"
+checks="walk wall closed open door fight hurt"
 pids=
 for c in $checks; do
   eval "start=\$start_$c keys=\$keys_$c"
@@ -83,7 +96,8 @@ view() { awk -v n="$2" 'NR == 1 { for (i = 1; i < NF; i++) if ($i == "view") { p
 for c in $checks; do
   report=$(tail -1 "$out/$c-quit")/download/play.text
   [ -f "$report" ] || { echo "check-play: $c did not quit; see $out" >&2; exit 1; }
-  echo "$c: $(cat "$report")"
+  # Each monster has a line; show only the dead ones.
+  echo "$c: $(grep -v "alive$" "$report")"
   x=$(view "$report" 1)
   y=$(view "$report" 2)
   case $c in
@@ -91,7 +105,14 @@ for c in $checks; do
     closed) [ "$x" -le 528 ] || { echo "check-play: closed: x $x, walked through a closed door" >&2; failed=1; } ;;
     open) grep -q "^moving DOOR sector 48 floor -128 ceiling -12$" "$report" || { echo "check-play: open: the door is not open" >&2; failed=1; } ;;
     door) [ "$x" -gt 576 ] || { echo "check-play: door: x $x, did not get through the door" >&2; failed=1; } ;;
+    fight) ammo=$(awk '$1 == "player" { print $5 }' "$report")
+      [ "$ammo" -lt 50 ] || { echo "check-play: fight: no shot fired" >&2; failed=1; }
+      grep -q "state dead$" "$report" || { echo "check-play: fight: no monster died" >&2; failed=1; } ;;
+    hurt) health=$(awk '$1 == "player" { print $3 }' "$report")
+      tics=$(awk 'NR == 1 { print $4 }' "$report")
+      [ "$tics" -ge 150 ] || { echo "check-play: hurt: only $tics tics played" >&2; failed=1; }
+      [ "$health" -lt 100 ] || { echo "check-play: hurt: health $health, the monsters did no harm" >&2; failed=1; } ;;
   esac
 done
-echo "screens: $shots/play-{walk,wall,closed,open,door}.png, -quit.png after Q; logs: $out"
+echo "screens: $shots/play-{walk,wall,closed,open,door,fight,hurt}.png, -quit.png after Q; logs: $out"
 exit $failed

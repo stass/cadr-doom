@@ -52,6 +52,14 @@
 (defvar *sector-floor*) (defvar *sector-ceiling*) (defvar *sector-tag*)
 (defvar *line-v1*) (defvar *line-v2*) (defvar *line-flags*) (defvar *line-special*)
 (defvar *line-tag*) (defvar *line-front*) (defvar *line-back*) (defvar *blockmap*)
+(defvar *thing-type*) (defvar *thing-x*) (defvar *thing-y*) (defvar *thing-angle*)
+(defvar *thing-flags*)
+
+;;; The frame being drawn, and per subsector the last frame whose walk
+;;; reached it: lisp/things.lisp draws only things standing in a subsector
+;;; of this frame (Doom's R_AddSprites runs per subsector too).
+(defvar *frame-number* 0)
+(defvar *ssector-seen* nil)
 
 ;;; Angles run 4096 to a turn, counterclockwise from east like Doom's.
 ;;; (aref *sine* a) is the sine scaled by 1024; the table runs a quarter
@@ -413,6 +421,7 @@ back half whose box is hidden, and everything once the screen is full.
 A subsector's segs go to ADD-LINE in turn (R_Subsector)."
   (cond ((screen-full))
         ((minusp bspnum)
+         (aset *frame-number* *ssector-seen* (- -1 bspnum))
          (let ((first (aref *ssector-first* (- -1 bspnum))))
            (do ((seg first (1+ seg))
                 (end (+ first (aref *ssector-count* (- -1 bspnum)))))
@@ -423,21 +432,32 @@ A subsector's segs go to ADD-LINE in turn (R_Subsector)."
              (when (check-bbox bspnum (- 1 side))
                (render-bsp-node (aref *node-child* (+ bspnum bspnum (- 1 side)))))))))
 
-(defcompiled point-sector (x y)
-  "R_PointInSubsector: the sector of the subsector holding (X,Y)."
+(defcompiled point-subsector (x y)
+  "R_PointInSubsector: the subsector holding (X,Y)."
   (do ((n *bsp-root* (aref *node-child* (+ (* 2 n) (point-on-side x y n)))))
-      ((minusp n) (aref *seg-front* (aref *ssector-first* (- -1 n))))))
+      ((minusp n) (- -1 n))))
 
-(defcompiled render-frame ()
-  "Clear the view, draw the map from the viewer and show it at the top
-left of the Listener."
+(defcompiled point-sector (x y)
+  "The sector of the subsector holding (X,Y)."
+  (aref *seg-front* (aref *ssector-first* (point-subsector x y))))
+
+(defcompiled render-view ()
+  "Clear the view buffer and draw the map from the viewer into it."
   (let ((buffer *buffer*) (array *buffer-array*))
     (bitblt tv:alu-andca *view-width* *view-height* array 0 0 array 0 0)
     (clear-clip-segs)
-    (setq *lines-drawn* 0)
+    (setq *lines-drawn* 0 *frame-number* (1+ *frame-number*))
     (tv:prepare-sheet (buffer)
-      (render-bsp-node *bsp-root*))
-    (send terminal-io ':bitblt tv:alu-seta *view-width* *view-height* array 0 0 0 0)))
+      (render-bsp-node *bsp-root*))))
+
+(defcompiled show-view ()
+  "Show the view buffer at the top left of the Listener."
+  (send terminal-io ':bitblt tv:alu-seta *view-width* *view-height* *buffer-array* 0 0 0 0))
+
+(defcompiled render-frame ()
+  "Draw the map from the viewer and show it."
+  (render-view)
+  (show-view))
 
 ;;; Entry points
 
@@ -459,7 +479,8 @@ left of the Listener."
     *ssector-first* *ssector-count* *node-x* *node-y* *node-dx* *node-dy*
     *node-bbox* *node-child* *sector-floor* *sector-ceiling* *sector-tag*
     *line-v1* *line-v2* *line-flags* *line-special* *line-tag* *line-front* *line-back*
-    *blockmap* *bsp-root* *player-start*))
+    *blockmap* *bsp-root* *player-start*
+    *thing-type* *thing-x* *thing-y* *thing-angle* *thing-flags*))
 
 (defvar *load-sum* 0 "The sum of the numbers loaded; the file ends with *CHECKSUM*, that sum modulo 2^17.")
 
@@ -516,9 +537,22 @@ took and the sum of its numbers to OZ: //download//load.text."
           (setq *load-sum* sum)
           (setq *map-name* (substring line 9))
           (mapc (function set) *map-tables* tables))))
+    ;; The things' tables run in parallel, and the blockmap's grid sizes
+    ;; the tables lisp/things.lisp makes from it (tools/wad2map writes at
+    ;; most 256 cells each way).
+    (let ((n (array-length *thing-type*)))
+      (unless (and (= n (array-length *thing-x*)) (= n (array-length *thing-y*))
+                   (= n (array-length *thing-angle*)) (= n (array-length *thing-flags*)))
+        (ferror nil "Map file: the thing tables differ in length")))
+    (unless (and (> (array-length *blockmap*) 4)
+                 (plusp (aref *blockmap* 2)) (<= (aref *blockmap* 2) 256)
+                 (plusp (aref *blockmap* 3)) (<= (aref *blockmap* 3) 256))
+      (ferror nil "Map file: a blockmap grid outside 1 to 256 cells each way"))
     ;; Two tables stand for single values.
     (setq *bsp-root* (aref *bsp-root* 0)
-          *player-start* (listarray *player-start*))
+          *player-start* (listarray *player-start*)
+          *ssector-seen* (make-array (array-length *ssector-first*)))
+    (dotimes (i (array-length *ssector-seen*)) (aset -1 *ssector-seen* i))
     (let ((took (- (time:microsecond-time) start)))
       (when report
         (with-open-file (s "OZ: //download//load.text" ':direction ':output)

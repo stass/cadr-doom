@@ -1,4 +1,4 @@
-# Playing: collision, movement, doors and the game clock
+# Playing: collision, movement, doors, monsters and the game clock
 
 `lisp/world.lisp` moves the player through the map as Doom does, and
 `lisp/play.lisp` runs it from the keys and the clock. Both translate
@@ -7,7 +7,7 @@ linuxdoom-1.10:
 | Doom (linuxdoom-1.10) | Here | |
 | --- | --- | --- |
 | `P_PointOnLineSide`, `P_BoxOnLineSide`, `P_LineOpening` (p_maputl.c) | `point-on-line-side`, `box-on-line-side`, `line-opening` | as is, in whole map units |
-| `PIT_CheckLine`, `P_CheckPosition` (p_map.c) | `check-line`, `check-position` | the blockmap cells under the box, each line once (`validcount`); no things |
+| `PIT_CheckLine`, `P_CheckPosition` (p_map.c) | `check-line`, `check-position` | the blockmap cells under the box, each line once (`validcount`); things through `check-things` (below) |
 | `P_TryMove` (p_map.c) | `try-move` | lines, the 56-unit height, the 24-unit step; walking over a special line triggers it |
 | `P_SlideMove` (p_map.c) | the slide in `xy-movement` | along an axis instead (below) |
 | `P_ThingHeightClip` (p_map.c) | `height-clip` | for the player, after a floor or ceiling moves |
@@ -56,9 +56,125 @@ the side tests multiply a line's delta by a distance, which is a bignum
   line. Here every line in the cells under its box is tested, and the
   ones it crosses are taken nearest first; the same lines, in the same
   order.
-* **No things.** Nothing but lines blocks the player, a moving floor or
-  ceiling checks only the player, and no plane crushes. No bob, sounds,
-  switch textures, keys or running.
+* **Moving planes.** A moving floor or ceiling checks only the player,
+  and no plane crushes; things on a lift keep their height until they
+  move. No bob, sounds, switch textures, keys or running.
+
+## Things
+
+`tools/wad2map` writes the things `P_SpawnMapThing` (p_mobj.c) spawns
+in a single-player game at Doom's third skill, "Hurt me plenty"
+(`sk_medium`): not the player and deathmatch starts (types 1 to 4 and
+11), not those flagged multiplayer-only (16), and only those whose
+option bits include 2. Freedoom's E1M1 has 209: 29 monsters (4
+zombiemen, 10 shotgun guys, 10 imps, 5 demons), items and obstacles.
+`lisp/things.lisp` translates:
+
+| Doom (linuxdoom-1.10) | Here | |
+| --- | --- | --- |
+| `P_Random` (m_random.c) | `p-random` | the same table; each level starts at index 0, but the sequence drawn differs (below) |
+| `mobjinfo`, `states` (info.c) | `*thing-classes*`, `*state-table*` | the classes below; run and stand frames, which differ only in sprite, are one state each |
+| `P_SpawnMobj`, `P_SpawnMapThing` (p_mobj.c) | `spawn-thing`, `things-setup` | angle rounded down to 45 degrees, stand tics randomized |
+| `P_SetMobjState`, `P_MobjThinker` (p_mobj.c) | `set-state`, `things-tic` | states and actions only: monsters have no momentum |
+| `P_SetThingPosition`, `P_UnsetThingPosition` (p_maputl.c) | `link-thing`, `unlink-thing` | blocklinks as per-cell lists in arrays |
+| `PIT_CheckThing` (p_map.c) | `check-things` | the cells under the box widened by 32; things as tall as the map, as in Doom |
+| `P_TryMove` (p_map.c) for monsters | `monster-try-move` | height, 24-unit step, no drop of more than 24 |
+| `P_CheckSight`, `P_CrossBSPNode`, `P_CrossSubsector` (p_sight.c) | `check-sight`, `cross-bsp-node`, `cross-subsector` | no REJECT table; a seg stands for its linedef |
+| `A_Look`, `A_Chase`, `A_FaceTarget`, `P_LookForPlayers`, `P_CheckMeleeRange`, `P_CheckMissileRange` (p_enemy.c) | `a-look`, `a-chase`, `face-target`, `look-for-player`, `check-melee-range`, `check-missile-range` | as is, the player the only target |
+| `P_Move`, `P_TryWalk`, `P_NewChaseDir` (p_enemy.c) | `p-move`, `try-walk`, `new-chase-dir` | whole units: a diagonal step of speed 8 is 5 |
+| `A_PosAttack`, `A_SPosAttack`, `A_TroopAttack`, `A_SargAttack` (p_enemy.c) | `thing-action` with `bullet-attack`, `monster-shot` | imps: see below |
+| `P_DamageMobj`, `P_KillMobj` (p_inter.c) | `damage-thing`, `kill-thing`, `damage-player` | pain chance, threshold, the zombieman's clip; the player is pushed back |
+| `P_TouchSpecialThing`, `P_GiveBody`, `P_GiveAmmo` (p_inter.c) | `touch-special`, `give-body`, `give-ammo` | health bonus, stimpack, medikit, clip, box of bullets |
+| `A_WeaponReady`, `A_FirePistol`, `A_ReFire`, `P_GunShot` (p_pspr.c) | `weapon-tic`, `fire-pistol` | 4 + 6 + 4 + 5 tics; held fire shoots every 14 |
+| `P_DeathThink` (p_user.c) | `death-tic` | the view sinks; use restarts the level |
+
+The classes, from mobjinfo:
+
+| Class | Types | Radius | Health | Speed | Pain chance | Attack |
+| --- | --- | --- | --- | --- | --- | --- |
+| zombieman | 3004 | 20 | 20 | 8 | 200 | a shot for 3 to 15, spread up to 1/16 turn each way |
+| shotgun guy | 9 | 20 | 30 | 8 | 170 | three such shots |
+| imp | 3001 | 20 | 60 | 8 | 200 | claw for 3 to 24 in melee range, else a shot for 3 to 24 at twice the spread |
+| demon (and spectre) | 3002, 58 | 30 | 150 | 10 | 180 | bite for 4 to 40 in melee range |
+| health, bullets, other items | 2014 2011 2012; 2007 2048; the rest | 20 | | | | picked up: health and bullets only |
+| barrel, pillars and trees | 2035; 26 43 47 48 2028; 54 | 10; 16; 32 | | | | solid |
+
+Other types are not spawned (in E1M1 the corpses, hanging bodies and
+the like, which neither block nor act).
+
+The player has 100 health and 50 bullets at the start, at most 200 of
+each (health above 100 only from bonuses). The pistol (F) fires after 4
+tics, for 5, 10 or 15; held, it fires again every 14 tics, the first
+shot straight and the later ones off by up to 1/64 turn, as Doom's.
+
+### Drawing
+
+Things are drawn after the walls, each as a line figure facing the
+viewer, scaled by its depth: a stick figure for a zombieman, one with a
+square head and a gun for a shotgun guy, one with horns and raised
+arms for an imp, a wide body on four legs for a demon, two crossed lines
+on the floor for a dead monster, a diamond for an item (with a cross for
+health, a box for bullets), a box for a barrel and a pillar for the
+other obstacles. A crosshair, the pistol and, for 7 tics after a shot,
+a muzzle flash are drawn over the view. Health, bullets and kills are
+written under the view when they change.
+
+Doom clips each sprite against the walls drawn in front of it (the
+drawsegs' silhouettes). Here the BSP walk marks each subsector it
+reaches, and a thing is drawn whenever its subsector was reached and it
+stands at least 8 units ahead; nothing clips it. A thing behind a
+window's lower or upper wall, or past a two-sided line whose far side
+is hidden only by height, shows through. Clipping each thing by a sight
+trace would cost about as much as the walls themselves.
+
+### What differs from Doom
+
+* **No sound.** Monsters wake only on seeing the player, in front of
+  them or within 64 units (`A_Look` without the sound target), so
+  shooting does not wake the monsters around, and the ambush flag has
+  nothing to do.
+* **Imps** shoot a hitscan at twice a zombieman's spread instead of
+  throwing a fireball the player could step aside from.
+* **Shots are flattened to the map.** `P_AimLineAttack` and
+  `P_LineAttack` trace the line through the blockmap; here a shot hits
+  the nearest shootable thing whose box the line passes within 2048
+  units, if the shooter can see it (`check-sight`, which takes heights
+  into account), and nothing else. Barrels are solid but not shootable;
+  bullet puffs and blood are not drawn.
+* **Monsters** have no momentum, so the player's shots do not push them;
+  they open plain doors (special 1) but do not trigger walk-over lines;
+  they drop only the zombieman's clip. A moving floor or ceiling does
+  not check them (no `P_ChangeSector`): a monster on a lift keeps its
+  height until it moves, and a door closes on a monster standing in it
+  instead of going back up, leaving it stuck there.
+* **Aiming.** The shot goes to the nearest monster on its line and hits
+  only if the player can see it; a nearer monster hidden by a height
+  difference stops a shot that would have reached a visible one behind.
+* **Random numbers.** Doom also draws from the table for each thing
+  spawned (`lastlook`), for sounds (seeing, active, dying) and for the
+  player's pain; none of those happen here, so the same play draws a
+  different sequence than Doom's.
+* **The player** picks up only health and bullets; no armor, keys or
+  other weapons.
+* **Sight** has no REJECT table, so every check walks the BSP along the
+  line of sight; it is `P_CheckSight`'s own walk otherwise.
+
+### What things cost
+
+Microinstructions, measured as `README.md` says, of `(doom-view-frames
+N THINGS 560 240 27)`: the view from the trench east of the start
+room toward two zombiemen, with five items and the pistol in view.
+
+| | Microinstructions |
+| --- | --- |
+| a frame without things (`THINGS` nil) | 1 680 000 |
+| a frame with things, the crosshair and the pistol | 1 867 000 |
+| setting up play (spawning 209 things, the first time the arctangent table) | 6 657 000 macroinstructions |
+
+Drawing things costs about 190 000 microinstructions a frame here, 11%.
+At ten times a CADR a frame with monsters in view takes 34 ms, 30
+frames a second; at a CADR's speed 0.34 s. Awake monsters add tics'
+work (sight checks, moves) that this does not count.
 
 ## The game clock
 
@@ -108,12 +224,14 @@ kilobytes.
 
 ## Checks
 
-`tools/check-play` (README.md) plays five key scripts. The last run:
+`tools/check-play` (README.md) plays seven key scripts. The last run:
 
 | Check | Player ended at | |
 | --- | --- | --- |
-| walk: W, A, W from the start | (227, 298) | crossing the hall's lift lines lowered the lift (sector 98) to -124 |
+| walk: W, A, W from the start | (227, 302) | crossing the hall's lift lines lowered the lift (sector 98) to -124 |
 | wall: W from (-416, 256) facing north | (-416, 432) | stopped by the wall at y = 448 (16 units of radius); stepped up onto a 16-unit ledge on the way |
 | closed: W from (496, 712) facing the door at x = 544 | (528, 712) | stopped by the closed door |
 | open: E, then wait, from there | (496, 712) | the door's ceiling up at -12 |
-| door: E, wait, W | (879, 712) | through the door into the room beyond |
+| door: E, wait, W | (749, 712) | through the door into the room beyond |
+| fight: F held 3 million boundaries from (560, 240) facing 27 degrees | (491, 234) | a zombieman dead after 8 shots (42 bullets left; it dropped a clip); the player, shot and pushed back, at 50 health |
+| hurt: stand 6 million boundaries there | (437, 218) | the zombiemen woke, came and shot: 8 health left after 502 tics |

@@ -2,10 +2,11 @@
 ;;; SPDX-License-Identifier: GPL-2.0-only
 ;;; Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 ;;;
-;;; Playing a map: (doom-play) after lisp/render.lisp, lisp/world.lisp
-;;; and (doom-load file). W and S move forward and back, A and D turn
-;;; left and right, comma and period step left and right, E or Space
-;;; uses (opens a door ahead), Q quits.
+;;; Playing a map: (doom-play) after lisp/render.lisp, lisp/world.lisp,
+;;; lisp/things.lisp and (doom-load file). W and S move forward and back,
+;;; A and D turn left and right, comma and period step left and right,
+;;; E or Space uses (opens a door ahead; after death, starts again), F
+;;; fires the pistol, Q quits.
 ;;;
 ;;; Each frame draws the view, then runs the tics (35 a second, as Doom)
 ;;; that the clock says have passed since the last frame, each with the
@@ -17,7 +18,8 @@
 ;;;
 ;;; The keys are polled with TV:KEY-STATE every frame and the input
 ;;; buffer is drained, as System 100 does not repeat a held key
-;;; (docs/stage1.md); a tap of E or Space shorter than a frame still uses.
+;;; (docs/stage1.md); a tap of E, Space or F shorter than a frame still
+;;; counts.
 
 (defconst *forward-move* 25 "forwardmove[0]: walking.")
 (defconst *side-move* 24 "sidemove[0]")
@@ -30,16 +32,18 @@
 (defmacro key-down (char) `(tv:key-state ,char))
 
 (defvar *use-tapped* nil "E or Space was typed since the last tic ran.")
+(defvar *fire-tapped* nil "F was typed since the last tic ran.")
 
 (defcompiled drain-input ()
   "Throw away the characters typed so far; note a use key in
-*USE-TAPPED*, and return true if Q was among them, so a tap shorter
-than a frame still counts."
+*USE-TAPPED* and fire in *FIRE-TAPPED*, and return true if Q was among
+them, so a tap shorter than a frame still counts."
   (do ((c (send terminal-io ':tyi-no-hang) (send terminal-io ':tyi-no-hang))
        (quit nil))
       ((null c) quit)
     (cond ((memq c '(#/q #/Q)) (setq quit t))
-          ((memq c '(32 #/e #/E)) (setq *use-tapped* t)))))
+          ((memq c '(32 #/e #/E)) (setq *use-tapped* t))
+          ((memq c '(#/f #/F)) (setq *fire-tapped* t)))))
 
 (defvar *tic-clock* 0 "TIME:MICROSECOND-TIME at the last frame.")
 (defvar *tic-rest* 0 "Microseconds since the last tic that ran.")
@@ -58,35 +62,63 @@ than a frame still counts."
     tics))
 
 (defcompiled play-loop ()
-  "Draw and run tics until Q; return the frames drawn."
-  (setq *tic-clock* (time:microsecond-time) *tic-rest* 0 *tics* 0 *use-tapped* nil)
+  "Draw and run tics until Q; return the frames drawn. A tic runs the
+player (or, dead, P_DeathThink), the pistol and the things, in Doom's
+order (P_Ticker: players, then thinkers)."
+  (setq *tic-clock* (time:microsecond-time) *tic-rest* 0 *tics* 0 *use-tapped* nil *fire-tapped* nil)
   (do ((frames 0 (1+ frames)) (quit nil))
       ((or quit (key-down #/q)) frames)
     (setq quit (drain-input))
-    (render-frame)
+    (render-view)
+    (draw-overlay)
+    (show-view)
+    (show-hud)
     (let ((forward (cond ((key-down #/w) *forward-move*) ((key-down #/s) (- *forward-move*)) (t 0)))
           (side (cond ((key-down #/.) *side-move*) ((key-down #/,) (- *side-move*)) (t 0)))
           (turning (cond ((key-down #/a) 1) ((key-down #/d) -1) (t 0)))
-          (use (or (key-down #/e) (key-down 32) *use-tapped*)))
+          (use (or (key-down #/e) (key-down 32) *use-tapped*))
+          (fire (or (key-down #/f) *fire-tapped*)))
       (dotimes (i (elapsed-tics))
         (setq *turn-held* (if (zerop turning) 0 (1+ *turn-held*)))
-        (player-tic forward side
-                    (* turning (if (< *turn-held* *slow-turn-tics*) *turn-slow* *turn-fast*))
-                    use)
-        (setq *use-tapped* nil)))
+        (if *p-dead*
+            (death-tic use)
+            (player-tic forward side
+                        (* turning (if (< *turn-held* *slow-turn-tics*) *turn-slow* *turn-fast*))
+                        use))
+        (weapon-tic fire)
+        (things-tic)
+        (setq *use-tapped* nil *fire-tapped* nil)))
     (sync-view)))
 
 (defvar *play-frames* 0 "Frames drawn by the last DOOM-PLAY.")
 (defvar *play-time* 0 "Macroinstructions the last DOOM-PLAY took.")
 
+(defvar *start-x* 0) (defvar *start-y* 0) (defvar *start-angle* 0)
+
+(defun play-restart ()
+  "Start the level again (G_DoReborn): the map as loaded, its things, and
+the player at the start with Doom's health and bullets."
+  (world-setup)
+  (things-setup)
+  (setq *hud-health* -1)
+  (player-start *start-x* *start-y* *start-angle*)
+  ;; G_PlayerReborn: a use key still down from the restart does not use.
+  (setq *use-down* t))
+
+(defun play-setup (x y degrees)
+  "Set up play from player 1's start, or from (X,Y) facing DEGREES."
+  (doom-setup)
+  (doom-place 0 0)
+  (setq *start-x* (or x *view-x*) *start-y* (or y *view-y*)
+        *start-angle* (if degrees (truncate (* degrees 4096) 360) *view-angle*))
+  (play-restart))
+
 (defun doom-play (&optional x y degrees)
   "Play the loaded map from player 1's start, or from (X,Y) facing
 DEGREES, until Q, then give the Listener back."
-  (doom-setup)
-  (world-setup)
-  (doom-place 0 0)
-  (player-start (or x *view-x*) (or y *view-y*)
-                (if degrees (truncate (* degrees 4096) 360) *view-angle*))
+  (play-setup x y degrees)
+  ;; Keys typed while setting up do not act on the first frame.
+  (send terminal-io ':clear-input)
   (let ((start (time:microsecond-time)))
     (setq *play-frames* (play-loop)
           *play-time* (- (time:microsecond-time) start)))
@@ -101,6 +133,23 @@ DEGREES, until Q, then give the Listener back."
     (format s "frames ~D tics ~D macroinstructions ~D view ~D ~D ~D angle ~D floor ~D ceiling ~D~%"
             *play-frames* *tics* *play-time* *view-x* *view-y* *view-z* *view-angle*
             *p-floor* *p-ceiling*)
+    (format s "player health ~D ammo ~D kills ~D of ~D dead ~A~%" *p-health* *p-ammo* *kills* *monster-total*
+            (if *p-dead* "yes" "no"))
+    (dotimes (th *th-count*)
+      (when (eq (aref *class-kind* (aref *th-class* th)) 'monster)
+        (format s "monster ~D type ~D at ~D ~D health ~D state ~A~%" th (aref *th-type* th)
+                (aref *th-x* th) (aref *th-y* th) (aref *th-health* th)
+                (if (plusp (aref *th-health* th)) "alive" "dead"))))
     (dolist (th *thinkers*)
       (format s "moving ~A sector ~D floor ~D ceiling ~D~%" (thinker-kind th) (thinker-sector th)
               (aref *sector-floor* (thinker-sector th)) (aref *sector-ceiling* (thinker-sector th))))))
+
+(defun doom-view-frames (n things &optional x y degrees)
+  "For measuring: set up play as DOOM-PLAY does, then draw N frames of
+the start view, with the things and the weapon when THINGS is true."
+  (play-setup x y degrees)
+  (dotimes (i n)
+    i
+    (render-view)
+    (when things (draw-overlay))
+    (show-view)))

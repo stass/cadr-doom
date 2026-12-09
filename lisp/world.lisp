@@ -5,7 +5,8 @@
 ;;; The world the player moves through: collision against the map's
 ;;; lines, the player's movement and height, using lines, and the doors
 ;;; and lifts that move sector floors and ceilings. Load it after
-;;; lisp/render.lisp. A translation of linuxdoom-1.10:
+;;; lisp/render.lisp, and lisp/things.lisp after it (CHECK-POSITION
+;;; calls its CHECK-THINGS). A translation of linuxdoom-1.10:
 ;;;
 ;;;   p_maputl.c  P_PointOnLineSide, P_BoxOnLineSide, P_LineOpening
 ;;;   p_map.c     PIT_CheckLine, P_CheckPosition, P_TryMove,
@@ -34,9 +35,9 @@
 ;;; * Using a line looks at every line of the blockmap cells under the
 ;;;   use range rather than walking the cells along it (P_PathTraverse);
 ;;;   the lines crossed are the same and are taken nearest first.
-;;; * No things: nothing but walls blocks the player, and a moving
-;;;   ceiling or floor checks only the player. No bob, no sounds, no
-;;;   switch textures, no keys (keyed doors open like plain ones).
+;;; * A moving ceiling or floor checks only the player. No bob, no
+;;;   sounds, no switch textures, no keys (keyed doors open like plain
+;;;   ones).
 
 (defconst *radius* 16 "The player's radius.")
 (defconst *player-height* 56)
@@ -47,6 +48,7 @@
 
 ;;; Line flags (doomdata.h)
 (defconst *ml-blocking* 1)
+(defconst *ml-block-monsters* 2)
 (defconst *ml-two-sided* 4)
 
 ;;; Per linedef, made by WORLD-SETUP from the map: deltas, bounding box,
@@ -69,9 +71,12 @@
 (defvar *turn-held* 0 "Tics a turn key has been held (SLOWTURNTICS).")
 
 ;;; The results of CHECK-POSITION: the floor and ceiling the box touches
-;;; (tmfloorz, tmceilingz) and the special lines it touches (spechit;
-;;; Doom keeps 8 and overruns, here lines past 16 are not noted).
-(defvar *tm-floor* 0) (defvar *tm-ceiling* 0)
+;;; (tmfloorz, tmceilingz), the lowest floor it touches (tmdropoffz) and
+;;; the special lines it touches (spechit; Doom keeps 8 and overruns,
+;;; here lines past 16 are not noted). *TM-THING* is the thing moving
+;;; (tmthing): an index of lisp/things.lisp's tables, or -1 for the player.
+(defvar *tm-floor* 0) (defvar *tm-ceiling* 0) (defvar *tm-dropoff* 0)
+(defvar *tm-thing* -1)
 (defvar *spechit* (make-array 16))
 (defvar *spechit-count* 0)
 
@@ -171,13 +176,17 @@ thinker."
              (<= top (aref *line-bottom* line)) (>= bottom (aref *line-top* line)))
          t)
         ((not (= (box-on-line-side left right bottom top line) -1)) t)
-        (t (let ((front (aref *line-front* line)) (back (aref *line-back* line)))
+        (t (let ((front (aref *line-front* line)) (back (aref *line-back* line))
+                 (flags (aref *line-flags* line)))
              (cond ((minusp back) nil)                                    ; one-sided
-                   ((not (zerop (logand *ml-blocking* (aref *line-flags* line)))) nil)
+                   ((not (zerop (logand *ml-blocking* flags))) nil)
+                   ((and (>= *tm-thing* 0) (not (zerop (logand *ml-block-monsters* flags)))) nil)
                    (t (setq *tm-ceiling* (min *tm-ceiling* (aref *sector-ceiling* front)
                                               (aref *sector-ceiling* back))
                             *tm-floor* (max *tm-floor* (aref *sector-floor* front)
-                                            (aref *sector-floor* back)))
+                                            (aref *sector-floor* back))
+                            *tm-dropoff* (min *tm-dropoff* (aref *sector-floor* front)
+                                              (aref *sector-floor* back)))
                       (when (and (not (zerop (aref *line-special* line)))
                                  (< *spechit-count* (array-length *spechit*)))
                         (aset line *spechit* *spechit-count*)
@@ -208,16 +217,19 @@ bound to each line listed there, each line once, while WHILE is true."
                (aset bm-valid bm-marks ,line)
                ,@body)))))))
 
-(defcompiled check-position (x y)
-  "P_CheckPosition for the player's box at (X,Y), whole map units: NIL
-when a line blocks it, else T with *TM-FLOOR* and *TM-CEILING* the
-floor and ceiling it would touch and *SPECHIT* the special lines."
+(defcompiled check-position (x y &optional (radius *radius*) (mover -1))
+  "P_CheckPosition for the box of RADIUS at (X,Y), whole map units, of
+MOVER (a thing's index, or -1 for the player): NIL when a thing or a line
+blocks it, else T with *TM-FLOOR* and *TM-CEILING* the floor and ceiling
+it would touch, *TM-DROPOFF* the lowest floor and *SPECHIT* the special
+lines. The player picks up the items it touches (CHECK-THINGS)."
   (let* ((sector (point-sector x y))
-         (left (- x *radius*)) (right (+ x *radius*))
-         (bottom (- y *radius*)) (top (+ y *radius*))
+         (left (- x radius)) (right (+ x radius))
+         (bottom (- y radius)) (top (+ y radius))
          (clear t))
     (setq *tm-floor* (aref *sector-floor* sector) *tm-ceiling* (aref *sector-ceiling* sector)
-          *spechit-count* 0)
+          *tm-dropoff* *tm-floor* *tm-thing* mover *spechit-count* 0)
+    (setq clear (check-things x y radius mover))
     (do-block-lines (line left right bottom top clear)
       (setq clear (check-line line left right bottom top)))
     clear))
