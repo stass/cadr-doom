@@ -10,6 +10,8 @@ items and the pistol come from [Freedoom](https://github.com/freedoom/freedoom).
 
 ![A fight in Freedoom's E1M1: two zombiemen in a corridor, the pistol, and the status bar](docs/images/e1m1-fight.avif)
 
+![The title screen with Doom's main menu: New Game, Options, Read This!, Quit Game](docs/images/menu.avif)
+
 This is a guest program: it runs on the emulated machine and is not part
 of the emulator.
 

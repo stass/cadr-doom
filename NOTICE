@@ -34,8 +34,9 @@ them (the sprites to scaled outlines, the faces and the title to
 dithered dots, the words and the font to one-bit pictures) into files
 that are not part of this repository; each converted file carries Freedoom's copyright notice and licence
 text with it (COPYING.txt of the release zip, at the end of this
-file). The screenshot docs/images/e1m1-fight.avif shows such converted
-pictures and Freedoom's E1M1, under the same licence. No id Software game data
+file). The screenshots docs/images/e1m1-fight.avif and
+docs/images/menu.avif show such converted pictures and Freedoom's E1M1,
+under the same licence. No id Software game data
 (doom.wad, doom2.wad) is used or needed.
 
 The program runs on the MIT Lisp Machine System 100 (Zetalisp), here
