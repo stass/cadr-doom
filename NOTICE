@@ -27,7 +27,8 @@ licence. tools/wad2map and tools/wad2sprites convert them (the pictures
 to scaled outlines, the faces to dithered dots) into files that are not
 part of this repository; each converted file carries Freedoom's copyright notice and licence
 text with it (COPYING.txt of the release zip, at the end of this
-file). No id Software game data
+file). The screenshot docs/images/e1m1-fight.avif shows such converted
+pictures and Freedoom's E1M1, under the same licence. No id Software game data
 (doom.wad, doom2.wad) is used or needed.
 
 The program runs on the MIT Lisp Machine System 100 (Zetalisp), here

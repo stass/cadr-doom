@@ -8,6 +8,8 @@ translation of id Software's Doom renderer (BSP walk, wall columns,
 sprite clipping) into Lisp; the levels and the pictures of monsters,
 items and the pistol come from [Freedoom](https://github.com/freedoom/freedoom).
 
+![A fight in Freedoom's E1M1: two zombiemen in a corridor, the pistol, and the status bar](docs/images/e1m1-fight.avif)
+
 This is a guest program: it runs on the emulated machine and is not part
 of the emulator.
 
