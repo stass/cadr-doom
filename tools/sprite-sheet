@@ -1,0 +1,38 @@
+#!/usr/bin/env ruby
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+# frozen_string_literal: true
+
+# usage: sprite-sheet [--only NAME,...] WAD MAP OUT.png
+#
+# Writes a contact sheet of the pictures tools/wad2sprites converts for
+# map MAP of WAD: one row a picture, its sizes left to right, drawn as
+# the guest draws them (tools/sprite_sheet.rb). --only keeps the named
+# pictures (POSSA1, PISGA0, ...).
+
+require "optparse"
+require_relative "sprites"
+require_relative "sprite_sheet"
+
+only = nil
+usage = "usage: sprite-sheet [--only NAME,...] WAD MAP OUT.png"
+OptionParser.new do |opts|
+  opts.banner = usage
+  opts.on("--only NAMES", Array, "pictures to show") { only = _1.map(&:upcase) }
+end.parse!
+abort usage unless ARGV.size == 3
+
+wad_path, name, out = ARGV
+begin
+  bytes = File.binread(wad_path)
+  lumps = Wad.directory(bytes)
+  shades = Sprites.brightness(bytes, Sprites.find_lump(lumps, "PLAYPAL"))
+  names = Sprites.figure_names(Wad.read_map(bytes, name.upcase))
+  names &= only if only
+  abort "sprite-sheet: no pictures to show" if names.empty?
+  rows = names.map { Sprites.picture_images(Sprites.read_picture(bytes, Sprites.find_lump(lumps, _1), shades), _1) }
+  File.binwrite(out, SpriteSheet.png(SpriteSheet.sheet(rows)))
+rescue Wad::Error, SystemCallError => e
+  abort "sprite-sheet: #{wad_path}: #{e.message}"
+end
+warn "#{out}: #{rows.size} pictures"

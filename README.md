@@ -32,8 +32,9 @@ and for the Freedoom levels' BSD-3-Clause licence).
 | `lisp/doom.lisp` | the entry file: loads the renderer, the world, the things, the player and E1M1, and starts play |
 | `tools/wad2map`, `tools/wad.rb` | converts a map of a Doom WAD to the map file the guest loads |
 | `tools/wad2sprites`, `tools/sprites.rb` | converts the sprites a map uses, and the pistol, to outline pictures the guest loads |
+| `tools/sprite-sheet`, `tools/sprite_sheet.rb` | draws a map's converted pictures at all sizes into a PNG contact sheet, to judge the conversion without the guest |
 | `tools/status_bar.rb` | draws the status bar's pictures (frame, labels, digits) and dithers its faces, for the sprite file |
-| `test/wad_test.rb`, `test/sprites_test.rb`, `test/status_bar_test.rb` | the converters' tests (`ruby test/wad_test.rb`, and so on) |
+| `test/wad_test.rb`, `test/sprites_test.rb`, `test/sprite_sheet_test.rb`, `test/status_bar_test.rb` | the converters' tests (`ruby test/wad_test.rb`, and so on) |
 | `tools/run-on-lispm` | runs a Lisp file on the emulated machine, headless, and saves the screen |
 | `tools/events.mjs` | writes the key-event log `run-on-lispm` replays |
 | `tools/check-play` | plays E1M1 headless: a walk, a wall, a closed and an opened door, a fight; checks where the player stops, that a monster dies and that monsters hurt, and saves the views |

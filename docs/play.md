@@ -166,11 +166,21 @@ is busy.
 Things are drawn from Freedoom's sprites. `tools/wad2sprites` reads the
 picture each thing type of the map shows standing (the front view) and,
 for a monster, its last death frame, and the pistol and its flash; it
-scales each to six sizes (1.2 to 0.21 view pixels a picture pixel,
-heights 1.2 times more) and keeps an outline: the boundary of the
-opaque pixels, and pixels whose brightness differs from the next one
-right or below by 40 of 255 or more, which gives faces and guns their
-detail. It also keeps the opaque pixels as a mask. `lisp/sprites.lisp`
+smooths each (every pixel the median of its 3 by 3 neighbourhood, which
+removes the texture), scales it to six sizes (1.2 to 0.21 view pixels a
+picture pixel, heights 1.2 times more; a pixel is opaque where at least
+half the pixels it covers are, with their mean brightness) and keeps an
+outline, as Quandoom draws its monsters: the boundary of the opaque
+pixels and a few lines inside. The picture's brightness is cut at its
+median into a dark and a light band; a region of one band under 6
+pixels, or under 1/72 of the scaled picture's box, is merged into the
+band around it, and the line is drawn on the dark side of each
+remaining boundary between bands, so a zombieman's legs and arm and
+the hand on the pistol stand out without the speckle of the pictures'
+shading. A lone opaque pixel is dropped. It also keeps the opaque
+pixels as a mask. `tools/sprite-sheet` draws the converted pictures of
+a map at all six sizes into a PNG contact sheet, as the guest draws
+them, to judge a conversion without running the guest. `lisp/sprites.lisp`
 loads them (`sprites-load`); a thing at depth Z takes the size nearest
 its scale 192 / Z. Each is first drawn as its mask in black, so it hides
 the edges behind it, then its outline in white.

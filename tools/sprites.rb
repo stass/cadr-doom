@@ -2,15 +2,20 @@
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 # frozen_string_literal: true
 
+require "set"
 require_relative "wad"
 require_relative "status_bar"
 
 # Outline pictures of a WAD's sprites for lisp/sprites.lisp: each picture
 # (the patch format of linuxdoom-1.10 r_defs.h, patch_t and post_t) is
-# scaled to a few sizes and turned into a 1-bit outline: the boundary of
-# its opaque pixels plus the places where the brightness changes sharply
-# inside, which give a face or a gun its detail. The guest draws the set
-# bits white on the black view.
+# smoothed, scaled to a few sizes and turned into a 1-bit outline: the
+# boundary of its opaque pixels plus a few lines inside, where its
+# brightness crosses from one of LEVELS bands to another, which give a
+# body its limbs and a gun the hand holding it. Bands are cut at the
+# picture's own brightness quantiles, and regions of one band too small
+# to read at a size are merged into their neighbours first, so the lines
+# are those of the picture's large dark and light areas, not its
+# texture. The guest draws the set bits white on the black view.
 #
 # Sizes are horizontal scales (view pixels per picture pixel); heights
 # scale by ASPECT more, as the view's rows do (lisp/render.lisp). The
@@ -24,8 +29,12 @@ module Sprites
 
   SCALES = [1.2, 0.85, 0.6, 0.42, 0.3, 0.21].freeze
   ASPECT = 1.2
-  # The brightness step (0..255) inside a picture that makes an edge.
-  EDGE_STEP = 40
+  # The brightness bands a picture is cut into.
+  LEVELS = 2
+  # A region of one band is merged into its neighbours when it is under
+  # MIN_REGION pixels or 1 / REGION_SHARE of the scaled picture's box.
+  MIN_REGION = 6
+  REGION_SHARE = 72
   MAX_SIDE = 512
   ROW_BITS = 16
 
@@ -60,12 +69,9 @@ module Sprites
   def sprite_file(bytes, map, source:, notice: nil)
     lumps = Wad.directory(bytes)
     shades = brightness(bytes, find_lump(lumps, "PLAYPAL"))
-    types = (MONSTERS + map.thing_type.uniq.select { TYPE_PICTURES.key?(_1) }).uniq.sort
-    names = (types.flat_map { TYPE_PICTURES.fetch(_1) } + WEAPON).uniq
-    images = names.flat_map do |name|
-      picture = read_picture(bytes, find_lump(lumps, name), shades)
-      SCALES.map { outline(checked_size(scale(picture, _1), name)) }
-    end
+    types = figure_types(map)
+    names = figure_names(map)
+    images = names.flat_map { picture_images(read_picture(bytes, find_lump(lumps, _1), shades), _1) }
     figure = names.each_with_index.to_h
     tables = {
       scale_count: [SCALES.size],
@@ -77,6 +83,19 @@ module Sprites
       **status_tables(bytes, lumps, shades)
     }
     encode(tables, source, notice)
+  end
+
+  # The thing types of MAP that have pictures, and the monsters.
+  def figure_types(map) = (MONSTERS + map.thing_type.uniq.select { TYPE_PICTURES.key?(_1) }).uniq.sort
+
+  # The names of the pictures for MAP, in the sprite file's order.
+  def figure_names(map) = (figure_types(map).flat_map { TYPE_PICTURES.fetch(_1) } + WEAPON).uniq
+
+  # PICTURE (named NAME) converted at each of SCALES.
+  def picture_images(picture, name)
+    smooth = median(picture)
+    cuts = level_cuts(smooth)
+    SCALES.map { outline(checked_size(scale(smooth, _1), name), cuts) }
   end
 
   # The status bar's pictures (StatusBar.pictures, with FACE_PICTURES)
@@ -146,8 +165,8 @@ module Sprites
   end
 
   # PICTURE at SCALE across and SCALE * ASPECT down: a pixel is opaque
-  # where the picture's pixel at its centre is, with the mean brightness
-  # of the opaque pixels it covers.
+  # where at least half the picture's pixels it covers are, with their
+  # mean brightness.
   def scale(picture, scale)
     width = [(picture.width * scale).round, 1].max
     height = [(picture.height * scale * ASPECT).round, 1].max
@@ -155,10 +174,9 @@ module Sprites
       ys = source_span(y, height, picture.height)
       Array.new(width) do |x|
         xs = source_span(x, width, picture.width)
-        next nil unless picture.pixels[(ys.begin + ys.end) / 2][(xs.begin + xs.end) / 2]
-
-        covered = ys.flat_map { |sy| xs.filter_map { |sx| picture.pixels[sy][sx] } }
-        covered.sum / covered.size
+        covered = ys.flat_map { |sy| xs.map { |sx| picture.pixels[sy][sx] } }
+        opaque = covered.compact
+        opaque.sum / opaque.size if opaque.size * 2 >= covered.size
       end
     end
     Picture.new(width: width, height: height, left: (picture.left * scale).round,
@@ -176,24 +194,117 @@ module Sprites
   # picture SIZE wide.
   def source_span(i, n, size) = ((i * size) / n)..([(((i + 1) * size) - 1) / n, (i * size) / n].max)
 
-  # The outline of PICTURE (and its mask): opaque pixels next to a transparent one (or
-  # the picture's edge), and those whose brightness differs from the
-  # pixel to their right or below by EDGE_STEP or more.
-  def outline(picture)
-    px = picture.pixels
-    at = ->(x, y) { y.between?(0, picture.height - 1) && x.between?(0, picture.width - 1) ? px[y][x] : nil }
-    rows = Array.new(picture.height) do |y|
-      Array.new(picture.width) do |x|
-        shade = px[y][x]
-        next false unless shade
+  NEAR4 = [[-1, 0], [1, 0], [0, -1], [0, 1]].freeze
+  NEAR8 = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]].freeze
 
-        neighbours = [at[x - 1, y], at[x + 1, y], at[x, y - 1], at[x, y + 1]]
-        neighbours.any?(&:nil?) || [at[x + 1, y], at[x, y + 1]].any? { (_1 - shade).abs >= EDGE_STEP }
+  # The value of GRID (rows) at X, Y, nil outside it.
+  def at(grid, x, y) = y.between?(0, grid.size - 1) && x.between?(0, grid[y].size - 1) ? grid[y][x] : nil
+
+  # PICTURE with each opaque pixel the median brightness of the opaque
+  # pixels in its 3x3 neighbourhood: texture goes, large areas stay.
+  def median(picture)
+    pixels = Array.new(picture.height) do |y|
+      Array.new(picture.width) do |x|
+        next unless picture.pixels[y][x]
+
+        window = [[0, 0], *NEAR8].filter_map { |dx, dy| at(picture.pixels, x + dx, y + dy) }.sort
+        window[window.size / 2]
       end
     end
-    mask = px.map { |row| row.map { !_1.nil? } }
+    picture.with(pixels: pixels)
+  end
+
+  # The brightnesses that cut PICTURE's opaque pixels into LEVELS bands
+  # of equal count.
+  def level_cuts(picture)
+    shades = picture.pixels.flatten.compact.sort
+    (1...LEVELS).map { shades[(shades.size * _1) / LEVELS] }
+  end
+
+  # The outline of PICTURE (and its mask), its brightness cut into bands
+  # at CUTS. A lone opaque pixel (no opaque pixel around it) is dropped
+  # from the mask. A mask pixel is set where a 4-neighbour is transparent
+  # or in a brighter band, once merge_small_regions has removed the
+  # regions too small to read at this size.
+  def outline(picture, cuts)
+    opaque = Array.new(picture.height) do |y|
+      Array.new(picture.width) { |x| !picture.pixels[y][x].nil? && NEAR8.any? { |dx, dy| at(picture.pixels, x + dx, y + dy) } }
+    end
+    banded = picture.pixels.each_with_index.map do |row, y|
+      row.each_with_index.map { |shade, x| cuts.count { shade >= _1 } if opaque[y][x] }
+    end
+    bands = merge_small_regions(banded, [MIN_REGION, (picture.width * picture.height) / REGION_SHARE].max)
+    rows = Array.new(picture.height) { |y| Array.new(picture.width) { |x| bands[y][x] ? line?(bands, x, y) : false } }
     Image.new(width: picture.width, height: picture.height, left: picture.left, top: picture.top,
-              rows: rows, mask: mask)
+              rows: rows, mask: opaque)
+  end
+
+  # Whether the opaque pixel X, Y of BANDS is on a line: next to a
+  # transparent pixel (or the picture's edge), or on the dark side of a
+  # boundary between bands.
+  def line?(bands, x, y) =
+    NEAR4.any? { |dx, dy| at(bands, x + dx, y + dy).then { |near| near.nil? || near > bands[y][x] } }
+
+  # BANDS (rows of band numbers, nil where transparent) with every region
+  # (4-connected, one band) under MIN pixels that touches another band
+  # given the band most common around it, pass after pass until no such
+  # region is left. Each merge joins a region to a neighbour, so the
+  # regions grow fewer and the passes end.
+  def merge_small_regions(bands, min)
+    loop do
+      merged = merge_pass(bands, min)
+      return bands if merged == bands
+
+      bands = merged
+    end
+  end
+
+  # One pass of merge_small_regions, smallest regions first. A region
+  # next to one merged in this pass waits for the next pass, as its
+  # neighbours' bands have changed.
+  def merge_pass(bands, min)
+    out = bands.map(&:dup)
+    merged = Set.new
+    regions(bands).select { _1.size < min }.sort_by(&:size).each do |region|
+      border = region.flat_map { |x, y| NEAR4.map { |dx, dy| [x + dx, y + dy] } }.uniq - region
+      around = border.filter_map { |x, y| at(bands, x, y) }
+      next if around.empty? || border.any? { merged.include?(_1) }
+
+      band = around.tally.max_by { |_, n| n }.first
+      region.each { |x, y| out[y][x] = band }
+      merged.merge(region)
+    end
+    out
+  end
+
+  # The regions of BANDS: lists of the pixels of each 4-connected run of
+  # one band.
+  def regions(bands)
+    seen = bands.map { |row| row.map(&:nil?) }
+    bands.each_index.flat_map do |y|
+      bands[y].each_index.filter_map { |x| flood(bands, seen, x, y) unless seen[y][x] }
+    end
+  end
+
+  # The pixels of the region of BANDS at X, Y, marked in SEEN (owned by
+  # regions) as they are found.
+  def flood(bands, seen, x, y)
+    seen[y][x] = true
+    stack = [[x, y]]
+    region = []
+    until stack.empty?
+      cx, cy = stack.pop
+      region << [cx, cy]
+      NEAR4.each do |dx, dy|
+        nx = cx + dx
+        ny = cy + dy
+        next unless at(bands, nx, ny) == bands[y][x] && !seen[ny][nx]
+
+        seen[ny][nx] = true
+        stack << [nx, ny]
+      end
+    end
+    region
   end
 
   # The images as tables: sizes, offsets, where each starts in

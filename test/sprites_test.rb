@@ -23,12 +23,76 @@ class SpritesTest < Minitest::Test
     assert_equal [4, 3, 2, 3], [pic.width, pic.height, pic.left, pic.top]
   end
 
-  def test_the_outline_keeps_the_boundary_and_sharp_inner_changes
-    pixels = Array.new(4) { |y| Array.new(5) { |x| x == 4 ? nil : (y == 3 ? 0 : 200) } }
-    pic = Sprites::Picture.new(width: 5, height: 4, left: 0, top: 0, pixels: pixels)
-    image = Sprites.outline(pic)
-    assert_equal %w[11110 10010 11110 11110], image.rows.map { |r| r.map { _1 ? 1 : 0 }.join }
-    assert_equal %w[11110 11110 11110 11110], image.mask.map { |r| r.map { _1 ? 1 : 0 }.join }
+  def picture(pixels) = Sprites::Picture.new(width: pixels[0].size, height: pixels.size, left: 0, top: 0, pixels: pixels)
+
+  def bits(rows) = rows.map { |r| r.map { _1 ? 1 : 0 }.join }
+
+  def test_the_outline_keeps_the_boundary_and_the_dark_side_of_a_band_change
+    pixels = Array.new(8) { |y| Array.new(8) { |x| x == 7 ? nil : (y < 4 ? 200 : 0) } }
+    image = Sprites.outline(picture(pixels), [100])
+    assert_equal %w[11111110 10000010 10000010 10000010 11111110 10000010 10000010 11111110], bits(image.rows)
+    assert_equal ["11111110"] * 8, bits(image.mask)
+  end
+
+  def test_a_band_region_too_small_to_read_draws_no_line
+    pixels = Array.new(8) { |y| Array.new(8) { |x| [3, 4].include?(x) && y == 3 ? 0 : 200 } }
+    image = Sprites.outline(picture(pixels), [100])
+    assert_equal %w[11111111] + (["10000001"] * 6) + %w[11111111], bits(image.rows)
+  end
+
+  # A bright pixel with four one-pixel dark arms in a bright field: the
+  # arms merge into the field, and then the centre, left alone, merges too.
+  def test_small_regions_merge_until_none_is_left
+    bands = Array.new(9) { |y| Array.new(9) { |x| [[4, 3], [4, 5], [3, 4], [5, 4]].include?([x, y]) ? 0 : 1 } }
+    assert_equal [[1] * 9] * 9, Sprites.merge_small_regions(bands, 6)
+  end
+
+  def test_the_outline_is_booleans_where_the_picture_is_transparent
+    image = Sprites.outline(picture([[nil, 100, 100], [nil, 100, 100]]), [100])
+    assert_equal [[false, true, true], [false, true, true]], image.rows
+    assert_equal [[false, true, true], [false, true, true]], image.mask
+  end
+
+  def test_a_lone_opaque_pixel_is_dropped
+    pixels = Array.new(5) { |y| Array.new(5) { |x| x == 2 && y == 2 ? 100 : nil } }
+    image = Sprites.outline(picture(pixels), [100])
+    assert_equal ["00000"] * 5, bits(image.mask)
+    assert_equal ["00000"] * 5, bits(image.rows)
+  end
+
+  def test_scaling_keeps_a_pixel_opaque_where_half_it_covers_is
+    half = Sprites.scale(picture([[100, nil], [nil, 50]]), 0.5)
+    assert_equal [[75]], half.pixels
+    assert_equal [[nil]], Sprites.scale(picture([[100, nil], [nil, nil]]), 0.5).pixels
+  end
+
+  def test_the_median_drops_a_lone_bright_pixel
+    pixels = Array.new(3) { |y| Array.new(3) { |x| x == 1 && y == 1 ? 255 : 10 } }
+    assert_equal [[10] * 3] * 3, Sprites.median(picture(pixels)).pixels
+  end
+
+  def test_the_cuts_split_the_opaque_pixels_into_equal_bands
+    assert_equal [30], Sprites.level_cuts(picture([[10, 20, nil], [30, 40, nil]]))
+  end
+
+  # A noisy blob: every converted size has a closed silhouette, no lone
+  # set pixel, and no set pixel outside its mask.
+  def test_converted_pictures_are_closed_clean_and_inside_their_mask
+    random = Random.new(1)
+    pixels = Array.new(60) do |y|
+      Array.new(40) { |x| ((x - 20)**2) + ((y - 30)**2 / 2) < 300 + random.rand(60) ? random.rand(256) : nil }
+    end
+    Sprites.picture_images(picture(pixels), "TEST").each do |image|
+      set = ->(x, y) { Sprites.at(image.rows, x, y) }
+      image.height.times do |y|
+        image.width.times do |x|
+          assert !set[x, y] || image.mask[y][x], "set outside the mask at #{x},#{y}"
+          assert !set[x, y] || Sprites::NEAR8.any? { |dx, dy| set[x + dx, y + dy] }, "lone pixel at #{x},#{y}"
+          edge = image.mask[y][x] && Sprites::NEAR4.any? { |dx, dy| !Sprites.at(image.mask, x + dx, y + dy) }
+          assert !edge || set[x, y], "open silhouette at #{x},#{y}"
+        end
+      end
+    end
   end
 
   def test_scaling_halves_across_and_scales_rows_by_the_aspect
