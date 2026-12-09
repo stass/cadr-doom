@@ -15,18 +15,18 @@ its own directory (it is untrusted data):
 | Licence | `COPYING.txt` in the zip |
 
 ```sh
-mkdir -p /Volumes/Optaine/lispm/doom/freedoom && cd /Volumes/Optaine/lispm/doom/freedoom
+mkdir -p scratch/freedoom scratch/maps && cd scratch/freedoom
 curl -LO https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip
 shasum -a 256 freedoom-0.13.0.zip
-unzip freedoom-0.13.0.zip
+unzip freedoom-0.13.0.zip && cd ../..
 ```
 
 ## Converting a map
 
 ```sh
-F=/Volumes/Optaine/lispm/doom/freedoom/freedoom-0.13.0
-tools/wad2map --notice $F/COPYING.txt $F/freedoom1.wad E1M1 /Volumes/Optaine/lispm/doom/maps/e1m1.map
-tools/wad2sprites --notice $F/COPYING.txt $F/freedoom1.wad E1M1 /Volumes/Optaine/lispm/doom/maps/e1m1.spr
+F=scratch/freedoom/freedoom-0.13.0
+tools/wad2map --notice $F/COPYING.txt $F/freedoom1.wad E1M1 scratch/maps/e1m1.map
+tools/wad2sprites --notice $F/COPYING.txt $F/freedoom1.wad E1M1 scratch/maps/e1m1.spr
 ruby test/wad_test.rb && ruby test/sprites_test.rb
 ```
 

@@ -1,4 +1,4 @@
-# lispm-doom
+# cadr-doom
 
 An outline Doom for the MIT CADR Lisp Machine: a Zetalisp program for
 System 100 that draws Doom levels as white edges on black, with hidden
@@ -43,10 +43,11 @@ and for the Freedoom levels' BSD-3-Clause licence).
 
 Needs a built webcadr checkout (`lm`, the Listener state image and the
 release pack; `WEBCADR` names it, default
-`/Users/stas/projects/lispm-unkernel`), Node 23.6 or later (it imports
+`../webcadr` beside this repository), Node 23.6 or later (it imports
 webcadr's `web/cadet-keys.ts` directly, which needs type stripping) and macOS `sips` for the PNG.
 The first run unpacks the release disk to
-`$DOOM_SCRATCH/disk-sys-100-0.img` (default `/Volumes/Optaine/lispm/doom`).
+`$DOOM_SCRATCH/disk-sys-100-0.img` (default `scratch/` in this repository, ignored by git); set `DISK_GZ` to
+System 100's `disk-sys-100-0.img.gz` (fetched by webcadr's `tools/fetch`) for that first run.
 
 ```sh
 tools/run-on-lispm lisp/hello.lisp "(progn (hello) (sys:%halt))"
@@ -110,7 +111,7 @@ Fetch Freedoom and convert a map as `docs/levels.md` says (the WAD stays
 out of the repository), then:
 
 ```sh
-M=/Volumes/Optaine/lispm/doom/maps
+M=scratch/maps
 tools/run-on-lispm -u $M/e1m1.map -o e1m1.png lisp/render.lisp \
   '(progn (doom-load "OZ: //upload//e1m1.map") (doom-setup) (doom-show 0 0) (sys:%halt))'
 ```

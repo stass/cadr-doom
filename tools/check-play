@@ -30,7 +30,7 @@
 #
 # usage: tools/check-play MAP.map
 # Screens go to $DOOM_SCRATCH/shots/play-NAME.png (default
-# /Volumes/Optaine/lispm/doom/shots).
+# scratch/shots in this repository).
 
 set -eu
 
@@ -43,7 +43,7 @@ case $(basename "$map") in
   *) echo "check-play: the checks are E1M1's; name the map file e1m1.map" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."
-SCRATCH=${DOOM_SCRATCH:-/Volumes/Optaine/lispm/doom}
+SCRATCH=${DOOM_SCRATCH:-$PWD/scratch}
 shots=$SCRATCH/shots
 mkdir -p "$shots"
 out=$(mktemp -d "$SCRATCH/check-play.XXXXXX")

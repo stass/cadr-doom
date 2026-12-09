@@ -7,14 +7,15 @@
 
 set -eu
 
-WEBCADR=${WEBCADR:-/Users/stas/projects/lispm-unkernel}
-SCRATCH=${DOOM_SCRATCH:-/Volumes/Optaine/lispm/doom}
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+WEBCADR=${WEBCADR:-$REPO/../webcadr}
+SCRATCH=${DOOM_SCRATCH:-$REPO/scratch}
 LM=$WEBCADR/build/native/lm
 PROM=$WEBCADR/tests/fixtures/100/microload/promh.mcr
 STATE=$WEBCADR/build/web/assets/listener-sys-100-0.state
 PACK=$WEBCADR/build/web/assets/sys-100-0.lmpk
 DISK=$SCRATCH/disk-sys-100-0.img
-DISK_GZ=${DISK_GZ:-/Volumes/Optaine/lispm/sources/disk-sys-100-0.img.gz}
+DISK_GZ=${DISK_GZ:-}
 TOOLS=$(cd "$(dirname "$0")" && pwd)
 
 usage() {
@@ -42,7 +43,7 @@ Options:
               (default '1984-06-01 12:00:00')
 
 Each run gets a fresh directory under $DOOM_SCRATCH/runs (default
-/Volumes/Optaine/lispm/doom/runs) holding events, screen.pbm,
+scratch/runs in this repository) holding events, screen.pbm,
 screen.png, lm.out and download/ (the files the guest wrote to
 OZ: /download/NAME). Its path is printed last.
 EOF
@@ -76,6 +77,10 @@ form=${2:-}
 
 mkdir -p "$SCRATCH/runs"
 if [ ! -f "$DISK" ]; then
+  [ -n "$DISK_GZ" ] || {
+    echo "run-on-lispm: no $DISK; set DISK_GZ to System 100's disk-sys-100-0.img.gz (webcadr's tools/fetch)" >&2
+    exit 1
+  }
   gunzip -c "$DISK_GZ" > "$DISK.$$"
   mv "$DISK.$$" "$DISK"
 fi

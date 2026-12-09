@@ -15,9 +15,9 @@
 //                       down for N boundaries, release it
 //
 // The key tables come from webcadr's web/cadet-keys.ts; WEBCADR names the
-// webcadr checkout (default /Users/stas/projects/lispm-unkernel).
+// webcadr checkout (default ../webcadr beside this repository).
 
-const webcadr = process.env.WEBCADR ?? "/Users/stas/projects/lispm-unkernel";
+const webcadr = process.env.WEBCADR ?? new URL("../../webcadr", import.meta.url).pathname;
 const { CADET_KEYS, CADET_TYPING } = await import(`${webcadr}/web/cadet-keys.ts`);
 
 const HEADER = "# usim adapter events 2: virtual time 1 us per macroinstruction and per clock read, 60 Hz tick every 16667 us";
