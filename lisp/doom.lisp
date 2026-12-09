@@ -11,6 +11,8 @@
 (load "OZ: //upload//render.lisp")
 (load "OZ: //upload//world.lisp")
 (load "OZ: //upload//things.lisp")
+(load "OZ: //upload//sprites.lisp")
 (load "OZ: //upload//play.lisp")
 (doom-load "OZ: //upload//e1m1.map" nil)
+(sprites-load "OZ: //upload//e1m1.spr")
 (doom-play)

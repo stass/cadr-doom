@@ -36,6 +36,8 @@ set -eu
 
 [ $# -eq 1 ] && [ -f "$1" ] || { echo "usage: tools/check-play MAP.map" >&2; exit 2; }
 map=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+sprites=${map%.map}.spr
+[ -f "$sprites" ] || { echo "check-play: no $sprites (tools/wad2sprites)" >&2; exit 2; }
 case $(basename "$map") in
   e1m1.map) ;;
   *) echo "check-play: the checks are E1M1's; name the map file e1m1.map" >&2; exit 2 ;;
@@ -47,9 +49,12 @@ mkdir -p "$shots"
 out=$(mktemp -d "$SCRATCH/check-play.XXXXXX")
 
 # Each check: where doom-play starts (empty: player 1's start; else X Y
-# DEGREES) and the keys. Loading and compiling takes about 32 million
-# boundaries and setting up play 7 million; the keys start 50 million
-# after the form is typed. The fight and hurt checks also check that
+# DEGREES) and the keys. Loading, compiling, loading the sprites
+# and setting up play take about 65 million boundaries; the keys start
+# 67 million after the form is typed. A frame takes more than the 8
+# tics a frame may run (docs/play.md, "The game clock"), so the game
+# runs at about half the deterministic clock's pace: the holds and
+# waits allow for that. The fight and hurt checks also check that
 # play ran long enough, so keys sent before play began fail loudly.
 start_walk=""
 keys_walk="-k @hold=W,2200000 -k @hold=A,830000 -k @hold=W,300000"
@@ -58,24 +63,27 @@ keys_wall="-k @hold=W,2000000"
 start_closed="496 712 0"
 keys_closed="-k @hold=W,1500000"
 start_open="496 712 0"
-keys_open="-k @hold=E,100000 -k @wait=2000000"
+keys_open="-k @hold=E,100000 -k @wait=4000000"
 start_door="496 712 0"
-keys_door="-k @hold=E,100000 -k @wait=2000000 -k @hold=W,1500000"
+keys_door="-k @hold=E,100000 -k @wait=4000000 -k @hold=W,1500000"
 start_fight="560 240 27"
-keys_fight="-k @hold=F,3000000"
+keys_fight="-k @hold=F,6000000"
 start_hurt="560 240 27"
-keys_hurt="-k @wait=6000000"
-quit="-k @hold=Q,300000 -k (progn(doom-play-report)(sys:%halt)) -k @hold=Return,20000"
+keys_hurt="-k @wait=10000000"
+# After Q, a wait: keys typed before the Listener has the keyboard back
+# go to the play window and are lost.
+quit="-k @hold=Q,300000 -k @wait=2000000 -k (progn(doom-play-report)(sys:%halt)) -k @hold=Return,20000"
 
 play() {
   # $1: doom-play's arguments, $2: the key directives (word-split on
   # purpose), $3: boundaries to run after them, $4: the screen.
   form="(progn (load \"OZ: //upload//world.lisp\") (load \"OZ: //upload//things.lisp\")"
-  form="$form (load \"OZ: //upload//play.lisp\")"
-  form="$form (doom-load \"OZ: //upload//e1m1.map\" nil) (doom-play $1))"
+  form="$form (load \"OZ: //upload//sprites.lisp\") (load \"OZ: //upload//play.lisp\")"
+  form="$form (doom-load \"OZ: //upload//e1m1.map\" nil) (sprites-load \"OZ: //upload//e1m1.spr\") (doom-play $1))"
   # shellcheck disable=SC2086
-  tools/run-on-lispm -u lisp/world.lisp -u lisp/things.lisp -u lisp/play.lisp -u "$map" \
-    -k @wait=50000000 $2 -b "$3" -o "$4" lisp/render.lisp "$form"
+  tools/run-on-lispm -u lisp/world.lisp -u lisp/things.lisp -u lisp/sprites.lisp -u lisp/play.lisp \
+    -u "$map" -u "$sprites" \
+    -k @wait=67000000 $2 -b "$3" -o "$4" lisp/render.lisp "$form"
 }
 set -f
 checks="walk wall closed open door fight hurt"

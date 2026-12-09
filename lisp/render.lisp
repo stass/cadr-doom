@@ -2,13 +2,15 @@
 ;;; SPDX-License-Identifier: GPL-2.0-only
 ;;; Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 ;;;
-;;; A wireframe view of a Doom map.
+;;; A view of a Doom map as its edges, white on black, hidden lines removed.
 ;;;
 ;;; The walk is linuxdoom-1.10's renderer front end translated into
 ;;; Zetalisp: R_RenderBSPNode, R_PointOnSide, R_CheckBBox, R_Subsector,
 ;;; R_AddLine, R_ClipSolidWallSegment and R_ClipPassWallSegment (r_bsp.c,
-;;; r_main.c). Where Doom fills wall columns (R_StoreWallRange, r_segs.c)
-;;; this draws the edges where walls meet floors, ceilings and each other.
+;;; r_main.c). Where Doom fills wall columns (R_StoreWallRange,
+;;; R_RenderSegLoop, r_segs.c) this draws, column by column, the edges
+;;; where walls meet floors, ceilings and each other, inside the rows
+;;; nearer walls left open (r_plane.c's ceilingclip and floorclip).
 ;;;
 ;;; Doom works in angles and 16.16 fixed point; a CADR fixnum has 25 bits.
 ;;; Here a point is translated to the viewer (map units, under 2^14 apart:
@@ -28,15 +30,18 @@
   "Define NAME and compile it at load time."
   `(progn (defun ,name ,args ,@body) (compile ',name)))
 
-;;; The view: Doom's 320x200 screen scaled by 1.6, with its 90 degree
-;;; field of view. Doom's pixels were 1.2 times taller than wide on a 4:3
-;;; monitor; the CADR's are square, so heights scale by 1.2 more.
-(defconst *view-width* 512)
-(defconst *view-height* 320)
-(defconst *center-x* 256)
-(defconst *center-y* 160)
-(defconst *focal-x* 256)
-(defconst *focal-y* 307)
+;;; The view, in view pixels: Doom's 320x200 screen scaled by 1.2 to 384
+;;; columns, with its 90 degree field of view. Doom's pixels were 1.2
+;;; times taller than wide on a 4:3 monitor; the CADR's are square, so
+;;; heights scale by 1.2 more. Each view pixel is *PIXEL* by *PIXEL*
+;;; screen pixels: the view fills 768x480 of the screen.
+(defconst *view-width* 384)
+(defconst *view-height* 240)
+(defconst *center-x* 192)
+(defconst *center-y* 120)
+(defconst *focal-x* 192)
+(defconst *focal-y* 230)
+(defconst *pixel* 2 "Screen pixels to a view pixel, each way; the drawing code's shifts by 1 assume 2.")
 (defconst *near* 4 "Lines nearer than this (map units) in depth are clipped.")
 (defconst *eye-height* 41 "VIEWHEIGHT: the eye above the floor.")
 
@@ -50,16 +55,15 @@
 (defvar *node-x*) (defvar *node-y*) (defvar *node-dx*) (defvar *node-dy*)
 (defvar *node-bbox*) (defvar *node-child*)
 (defvar *sector-floor*) (defvar *sector-ceiling*) (defvar *sector-tag*)
+(defvar *sector-sky*) ; 1 where the ceiling shows the sky
 (defvar *line-v1*) (defvar *line-v2*) (defvar *line-flags*) (defvar *line-special*)
 (defvar *line-tag*) (defvar *line-front*) (defvar *line-back*) (defvar *blockmap*)
 (defvar *thing-type*) (defvar *thing-x*) (defvar *thing-y*) (defvar *thing-angle*)
 (defvar *thing-flags*)
 
-;;; The frame being drawn, and per subsector the last frame whose walk
-;;; reached it: lisp/things.lisp draws only things standing in a subsector
-;;; of this frame (Doom's R_AddSprites runs per subsector too).
+;;; The frame being drawn.
 (defvar *frame-number* 0)
-(defvar *ssector-seen* nil)
+(defvar *sprites* nil "True once lisp/sprites.lisp has loaded pictures: the walk notes things.")
 
 ;;; Angles run 4096 to a turn, counterclockwise from east like Doom's.
 ;;; (aref *sine* a) is the sine scaled by 1024; the table runs a quarter
@@ -106,7 +110,7 @@
 ;;; Clipping a line to those edges before projecting keeps every column
 ;;; on screen and the clipping products small: an end moves along the
 ;;; line by at most its length L, so they stay under 2L^2. (Rows can
-;;; still fall off screen; DRAW-CLIPPED-LINE clips them.)
+;;; still fall off screen; STORE-WALL-RANGE draws only the open rows.)
 (defmacro project-line (z1 r1 z2 r2 box)
   "Clip the view-space line (Z1,R1)-(Z2,R2), depth and distance to the
 right, to the near plane and the edges of the view. Return NIL when none
@@ -243,90 +247,175 @@ covered; a window does not hide what is behind it."
                   (t (store-wall-range (1+ (aref sl start)) last)
                      (return nil))))))))
 
-;;; Drawing. The current seg is *SEG*, projected by PROJECT-LINE.
+;;; Drawing: the view as its edges, white on black, with hidden lines
+;;; removed by construction. Walls come front to back (the BSP walk), and
+;;; per column *CEILING-CLIP* and *FLOOR-CLIP* (r_plane.c's ceilingclip
+;;; and floorclip) bound the rows still open: those no nearer wall, floor
+;;; or ceiling covers. A wall plots its edges only inside its columns'
+;;; open rows and then narrows them as R_RenderSegLoop (r_segs.c) does,
+;;; so nothing drawn after it can show through it. A solid wall closes
+;;; its columns; solidsegs (above) then keeps the walk out of them.
+;;;
+;;; The current seg is *SEG*, projected by PROJECT-LINE; ADD-LINE sets
+;;; *SEG-SOLID* when it hides all behind it (a one-sided wall or a closed
+;;; door).
 (defvar *seg* 0)
+(defvar *seg-solid* nil)
 (defvar *buffer* nil "An unexposed window whose bit array holds the view.")
 (defvar *buffer-array* nil)
-(defvar *lines-drawn* 0)
+(defvar *lines-drawn* 0 "Edges and posts drawn this frame.")
+(defvar *ceiling-clip* (make-array *view-width*) "Per column, the lowest row closed from above.")
+(defvar *floor-clip* (make-array *view-width*) "Per column, the highest row closed from below.")
+(defvar *open-ceiling* (fillarray (make-array *view-width*) '(-1)) "*CEILING-CLIP* at the start of a frame.")
+(defvar *open-floor* (fillarray (make-array *view-width*) (list *view-height*)) "*FLOOR-CLIP* at the start.")
 
-(defcompiled draw-clipped-line (x0 y0 x1 y1)
-  "Draw (X0,Y0)-(X1,Y1), whose columns are on the view, clipped to its rows."
-  (if (> y0 y1)  ; make (X0,Y0) the upper end
-      (let ((x x0) (y y0)) (setq x0 x1 y0 y1 x1 x y1 y)))
-  (let ((ymax (1- *view-height*)))
-    (unless (or (< y1 0) (> y0 ymax))
-      (when (< y0 0)
-        (setq x0 (+ x0 (truncate (* (- x1 x0) (- y0)) (- y1 y0))) y0 0))
-      (when (> y1 ymax)
-        (setq x1 (+ x1 (truncate (* (- x0 x1) (- y1 ymax)) (- y1 y0))) y1 ymax))
-      (setq *lines-drawn* (1+ *lines-drawn*))
-      (sys:%draw-line x0 y0 x1 y1 tv:alu-ior t *buffer*))))
+(defmacro plot-span (x r0 r1)
+  "Plot rows R0 to R1 (R0 <= R1, both on the view) of view column X white."
+  `(progn (setq *lines-drawn* (1+ *lines-drawn*))
+          (sys:%draw-rectangle 2 (ash (1+ (- ,r1 ,r0)) 1) (ash ,x 1) (ash ,r0 1)
+                               tv:alu-andca *buffer*)))
 
-(defmacro draw-line (x0 y0 x1 y1)
-  "DRAW-CLIPPED-LINE, with the common case of a line wholly inside the
-view's rows open coded."
-  `(let ((x0 ,x0) (y0 ,y0) (x1 ,x1) (y1 ,y1) (ymax (1- *view-height*)))
-     (if (and (>= y0 0) (<= y0 ymax) (>= y1 0) (<= y1 ymax))
-         (progn (setq *lines-drawn* (1+ *lines-drawn*))
-                (sys:%draw-line x0 y0 x1 y1 tv:alu-ior t *buffer*))
-         (draw-clipped-line x0 y0 x1 y1))))
+(defcompiled draw-edge (x0 r0 x1 r1)
+  "Draw an edge white from view column X0, row R0 to column X1, row R1,
+as thick as a view pixel: two screen lines side by side."
+  (setq *lines-drawn* (1+ *lines-drawn*))
+  (let ((buffer *buffer*) (h0 (ash x0 1)) (v0 (ash r0 1)) (h1 (ash x1 1)) (v1 (ash r1 1)))
+    (if (>= (- h1 h0) (abs (- v1 v0)))
+        (progn (sys:%draw-line h0 v0 (1+ h1) v1 tv:alu-andca t buffer)
+               (sys:%draw-line h0 (1+ v0) (1+ h1) (1+ v1) tv:alu-andca t buffer))
+        (progn (sys:%draw-line h0 v0 h1 v1 tv:alu-andca t buffer)
+               (sys:%draw-line (1+ h0) v0 (1+ h1) v1 tv:alu-andca t buffer)))))
 
-;;; A projected wall edge is straight, so its row is linear in the column.
-;;; STORE-WALL-RANGE finds each height's rows at the two ends of the
-;;; column range it draws, once, and draws edges and posts between them.
-(defmacro range-rows (ya yb height)
-  "Set YA and YB to the rows of HEIGHT on the current seg at columns FIRST
-and XB. Uses STORE-WALL-RANGE's locals FIRST, XB, VZ, SX1, SX2, SPAN, TZ1
-and TZ2."
-  `(let* ((dz (* (- ,height vz) *focal-y*))
-          (y1 (- *center-y* (truncate dz tz1)))
-          (y2 (- *center-y* (truncate dz tz2))))
-     (setq ,ya (if (= first sx1) y1 (+ y1 (truncate (* (- y2 y1) (- first sx1)) span)))
-           ,yb (if (= xb sx2) y2 (+ y1 (truncate (* (- y2 y1) (- xb sx1)) span))))))
+(defmacro edge-step (start start-row prev row)
+  "Step an edge into column X: PREV is its row one column before (set to
+ROW here), START and START-ROW where its open run began (-1: none). Uses
+X and the column's open rows CT to CB as they were before this seg.
+Where the edge is shallow (a row at most from PREV) and open, the run
+goes on or starts. Elsewhere the run so far is drawn as one line and
+ends; a steep edge's rows between PREV and ROW are plotted in column X,
+the open ones only, so it cannot cross a nearer wall between columns."
+  `(let ((r ,row) (p ,prev))
+     (if (and (>= r ct) (<= r cb) (< (- r p) 2) (> (- r p) -2))
+         (if (minusp ,start) (setq ,start x ,start-row r))
+         (progn
+           (when (>= ,start 0)
+             (draw-edge ,start ,start-row (1- x) p)
+             (setq ,start -1))
+           (let ((a (if (< p r) (1+ p) r)) (b (if (> p r) (1- p) r)))
+             (if (< a ct) (setq a ct))
+             (if (> b cb) (setq b cb))
+             (if (<= a b) (plot-span x a b)))))
+     (setq ,prev r)))
+
+(defmacro edge-end (start start-row prev last)
+  "Draw an edge's run START, START-ROW still open at column LAST, where
+its row is PREV."
+  `(if (>= ,start 0) (draw-edge ,start ,start-row ,last ,prev)))
+
+(defmacro post (x top bottom ct cb)
+  "Plot column X's rows from TOP to BOTTOM that lie in CT to CB: a
+vertical edge."
+  `(let ((a (max ,top ,ct)) (b (min ,bottom ,cb)))
+     (if (<= a b) (plot-span ,x a b))))
+
+(defmacro row-fraction (height tz vz)
+  "The row of HEIGHT at depth TZ from an eye at height VZ, in 1024ths of
+a row."
+  `(let* ((n (* (- ,height ,vz) *focal-y*)) (tz ,tz) (q (truncate n tz)))
+     (- (ash *center-y* 10) (+ (ash q 10) (truncate (ash (- n (* q tz)) 10) tz)))))
+
+(defmacro both-sky (front back)
+  "True when sectors FRONT and BACK are both open to the sky."
+  `(and (= 1 (aref *sector-sky* ,front)) (= 1 (aref *sector-sky* ,back))))
+
+(defvar *edge-step* 0 "EDGE-ROWS' second result.")
+
+(defcompiled edge-rows (height first)
+  "HEIGHT's row on the current seg at column FIRST, in 1024ths of a row;
+its change a column goes to *EDGE-STEP*. A projected edge is straight,
+so its row steps evenly between the seg's ends (R_StoreWallRange's
+topfrac and topstep)."
+  (let* ((sx1 *sx1*) (vz *view-z*)
+         (y1 (row-fraction height *tz1* vz)) (y2 (row-fraction height *tz2* vz))
+         (step (truncate (- y2 y1) (- *sx2* sx1))))
+    (setq *edge-step* step)
+    (+ y1 (* step (- first sx1)))))
 
 (defcompiled store-wall-range (first last)
-  "Draw the current seg over columns FIRST to LAST. A one-sided wall gets
-its top and bottom edges; a two-sided line gets the edges where floor or
-ceiling height changes across it. Vertical edges are drawn at the ends of
-its linedef when those columns are in the range."
-  (let* ((seg *seg*)
+  "R_StoreWallRange and R_RenderSegLoop: draw the current seg's edges over
+columns FIRST to LAST where they lie in each column's open rows, then
+narrow those rows. The edges: the front ceiling's and floor's where they
+meet the seg (on a two-sided line only where the height changes), the
+bottom of an upper wall and the top of a lower wall, each drawn as a
+line over each run of columns where it is open, and vertical edges at
+the linedef's ends. A solid seg closes its columns. A two-sided one
+closes the rows above its upper wall or, without one, down to its front
+ceiling's edge, and the rows below its lower wall or, without one, up
+to its front floor's edge."
+  (let* ((seg *seg*) (solid *seg-solid*)
          (front (aref *seg-front* seg)) (back (aref *seg-back* seg))
-         (fc (aref *sector-ceiling* front)) (ff (aref *sector-floor* front))
+         (bc (if (minusp back) 0 (aref *sector-ceiling* back)))
+         (bf (if (minusp back) 0 (aref *sector-floor* back)))
+         ;; Doom's sky hack: between two sectors open to the sky the
+         ;; front ceiling counts as the back's, so no upper wall stands
+         ;; in the sky.
+         (fc (if (and (>= back 0) (both-sky front back)) bc (aref *sector-ceiling* front)))
+         (ff (aref *sector-floor* front))
+         (top-edge (or solid (not (= fc bc))))
+         (bottom-edge (or solid (not (= ff bf))))
+         (upper (and (not solid) (< bc fc) (> bc ff)))
+         (lower (and (not solid) (> bf ff) (< bf fc)))
          (ends (aref *seg-ends* seg))
-         (sx1 *sx1*) (sx2 *sx2*) (span (- sx2 sx1)) (tz1 *tz1*) (tz2 *tz2*)
-         (vz *view-z*)
-         (xb (min (1+ last) (1- *view-width*)))
-         (left (and (= first sx1) (not *clipped1*) (not (zerop (logand ends 1)))))
-         (right (and (= (1+ last) sx2) (< sx2 *view-width*) (not *clipped2*)
-                     (not (zerop (logand ends 2)))))
-         ;; Rows at FIRST and XB of the front ceiling, front floor, back
-         ;; ceiling and back floor.
-         (fca 0) (fcb 0) (ffa 0) (ffb 0) (bca 0) (bcb 0) (bfa 0) (bfb 0))
-    (if (minusp back)
-        (progn (range-rows fca fcb fc) (range-rows ffa ffb ff)
-               (draw-line first fca xb fcb)
-               (draw-line first ffa xb ffb)
-               (when left (draw-line first fca first ffa))
-               (when right (draw-line xb fcb xb ffb)))
-        (let ((bc (aref *sector-ceiling* back)) (bf (aref *sector-floor* back)))
-          ;; The upper wall, where the far ceiling is lower.
-          (unless (= fc bc)
-            (range-rows fca fcb fc)
-            (draw-line first fca xb fcb))
-          (when (< bc fc)
-            (range-rows bca bcb bc)
-            (draw-line first bca xb bcb)
-            (when left (draw-line first fca first bca))
-            (when right (draw-line xb fcb xb bcb)))
-          ;; The lower wall, where the far floor is higher.
-          (unless (= ff bf)
-            (range-rows ffa ffb ff)
-            (draw-line first ffa xb ffb))
-          (when (> bf ff)
-            (range-rows bfa bfb bf)
-            (draw-line first bfa xb bfb)
-            (when left (draw-line first bfa first ffa))
-            (when right (draw-line xb bfb xb ffb)))))))
+         (cclip *ceiling-clip*) (fclip *floor-clip*) (height *view-height*)
+         ;; Per edge (top, bottom, high, low): its row in 1024ths and the
+         ;; change a column, its whole row one column before, and the
+         ;; start column and row of its open run (-1: none).
+         (top 0) (top-step 0) (pt 0) (ts -1) (tr 0)
+         (bottom 0) (bottom-step 0) (pb 0) (bs -1) (br 0)
+         (high 0) (high-step 0) (ph 0) (hs -1) (hr 0)
+         (low 0) (low-step 0) (pl 0) (ls -1) (lr 0))
+    (setq top (edge-rows fc first) top-step *edge-step*
+          bottom (edge-rows ff first) bottom-step *edge-step*)
+    (if upper (setq high (edge-rows bc first) high-step *edge-step*))
+    (if lower (setq low (edge-rows bf first) low-step *edge-step*))
+    (setq pt (ash (+ top 1023) -10) pb (ash bottom -10) ph (ash high -10) pl (ash (+ low 1023) -10))
+    ;; The vertical edges at the linedef's ends, before their columns'
+    ;; open rows narrow; their rows are those of column FIRST stepped on.
+    (dolist (x (list (if (and (= first *sx1*) (not *clipped1*) (not (zerop (logand ends 1)))) first)
+                     (if (and (= last (1- *sx2*)) (not *clipped2*) (not (zerop (logand ends 2)))) last)))
+      (when x
+        (let ((ct (1+ (aref cclip x))) (cb (1- (aref fclip x))) (n (- x first)))
+          (let ((yt (ash (+ top (* n top-step) 1023) -10)) (yb (ash (+ bottom (* n bottom-step)) -10)))
+            (if solid (post x yt yb ct cb))
+            (if upper (post x yt (ash (+ high (* n high-step)) -10) ct cb))
+            (if lower (post x (ash (+ low (* n low-step) 1023) -10) yb ct cb))))))
+    (do ((x first (1+ x))) ((> x last))
+      (let ((yt (ash (+ top 1023) -10)) (yb (ash bottom -10))
+            (ct (1+ (aref cclip x))) (cb (1- (aref fclip x))))
+        (if top-edge (edge-step ts tr pt yt))
+        (if bottom-edge (edge-step bs br pb yb))
+        (if upper (edge-step hs hr ph (ash high -10)))
+        (if lower (edge-step ls lr pl (ash (+ low 1023) -10)))
+        (cond (solid (aset height cclip x) (aset -1 fclip x))
+              ((<= ct cb)
+               ;; OT, OB: the open rows inside the front ceiling and floor
+               ;; (R_RenderSegLoop's yl and yh).
+               (let ((ot (if (> yt ct) yt ct)) (ob (if (< yb cb) yb cb)))
+                 (aset (cond (upper (let ((mid (if (> ph cb) cb ph)))
+                                      (if (>= mid ot) mid (1- ot))))
+                             ((and top-edge (= ot yt)) ot)
+                             (t (1- ot)))
+                       cclip x)
+                 (let ((ct (1+ (aref cclip x))))
+                   (aset (cond (lower (let ((mid (if (< pl ct) ct pl)))
+                                        (if (<= mid ob) mid (1+ ob))))
+                               ((and bottom-edge (= ob yb)) ob)
+                               (t (1+ ob)))
+                         fclip x)))))
+        (setq top (+ top top-step) bottom (+ bottom bottom-step)
+              high (+ high high-step) low (+ low low-step))))
+    (edge-end ts tr pt last) (edge-end bs br pb last)
+    (edge-end hs hr ph last) (edge-end ls lr pl last)))
 
 (defcompiled add-line (seg)
   "R_AddLine: cull SEG when it faces away or shows nothing, project it,
@@ -354,7 +443,7 @@ drawn so far."
                                 (view-depth dx2 dy2) (view-right dx2 dy2) nil)
               (let ((x1 (max *sx1* 0)) (x2 (min *sx2* *view-width*)))
                 (when (< x1 x2)
-                  (setq *seg* seg)
+                  (setq *seg* seg *seg-solid* (eq kind 'solid))
                   (if (eq kind 'solid)
                       (clip-solid-wall-segment x1 (1- x2))
                       (clip-pass-wall-segment x1 (1- x2))))))))))))
@@ -421,7 +510,7 @@ back half whose box is hidden, and everything once the screen is full.
 A subsector's segs go to ADD-LINE in turn (R_Subsector)."
   (cond ((screen-full))
         ((minusp bspnum)
-         (aset *frame-number* *ssector-seen* (- -1 bspnum))
+         (if *sprites* (add-sprites (- -1 bspnum)))
          (let ((first (aref *ssector-first* (- -1 bspnum))))
            (do ((seg first (1+ seg))
                 (end (+ first (aref *ssector-count* (- -1 bspnum)))))
@@ -441,23 +530,58 @@ A subsector's segs go to ADD-LINE in turn (R_Subsector)."
   "The sector of the subsector holding (X,Y)."
   (aref *seg-front* (aref *ssector-first* (point-subsector x y))))
 
+;;; With lisp/sprites.lisp loaded, the walk notes the things it reaches:
+;;; CLEAR-SPRITES (R_ClearSprites) at the start of a frame, ADD-SPRITES
+;;; (R_AddSprites) as it reaches each subsector, before its walls.
+
 (defcompiled render-view ()
-  "Clear the view buffer and draw the map from the viewer into it."
-  (let ((buffer *buffer*) (array *buffer-array*))
-    (bitblt tv:alu-andca *view-width* *view-height* array 0 0 array 0 0)
+  "Clear the view to black, open every column, and draw the map from the
+viewer into the view buffer."
+  (let ((buffer *buffer*))
+    (copy-array-contents *open-ceiling* *ceiling-clip*)
+    (copy-array-contents *open-floor* *floor-clip*)
     (clear-clip-segs)
     (setq *lines-drawn* 0 *frame-number* (1+ *frame-number*))
+    (if *sprites* (clear-sprites))
     (tv:prepare-sheet (buffer)
+      (sys:%draw-rectangle (* *view-width* *pixel*) (* *view-height* *pixel*) 0 0 tv:alu-ior buffer)
       (render-bsp-node *bsp-root*))))
 
+;;; The screen during play: a window over the whole main screen, black,
+;;; with the view at *VIEW-LEFT*, *VIEW-TOP* and the status bar under it.
+(defconst *status-height* 92 "Doom's 32-row status bar, scaled as the view.")
+(defvar *play-window* nil)
+(defvar *view-left* 0)
+(defvar *view-top* 0)
+
 (defcompiled show-view ()
-  "Show the view buffer at the top left of the Listener."
-  (send terminal-io ':bitblt tv:alu-seta *view-width* *view-height* *buffer-array* 0 0 0 0))
+  "Copy the view buffer onto the play window."
+  (send *play-window* ':bitblt tv:alu-seta (* *view-width* *pixel*) (* *view-height* *pixel*)
+        *buffer-array* 0 0 *view-left* *view-top*))
 
 (defcompiled render-frame ()
   "Draw the map from the viewer and show it."
   (render-view)
   (show-view))
+
+(defun play-screen-on ()
+  "Expose and select the play window, black all over: the keys go to it."
+  (send *play-window* ':expose)
+  (send *play-window* ':select)
+  (let ((w *play-window*))
+    ;; Text white on black.
+    (send w ':set-char-aluf tv:alu-andca)
+    (send w ':set-erase-aluf tv:alu-ior)
+    (tv:prepare-sheet (w)
+      (sys:%draw-rectangle (tv:sheet-inside-width w) (tv:sheet-inside-height w) 0 0 tv:alu-ior w))))
+
+(defun play-screen-off ()
+  "Put the play window away and give the screen and keys back to the
+Listener, cleared."
+  (send *play-window* ':deexpose)
+  (send terminal-io ':select)
+  (send terminal-io ':clear-input)
+  (send terminal-io ':clear-screen))
 
 ;;; Entry points
 
@@ -477,7 +601,7 @@ A subsector's segs go to ADD-LINE in turn (R_Subsector)."
 (defconst *map-tables*
   '(*vertex-x* *vertex-y* *seg-v1* *seg-v2* *seg-front* *seg-back* *seg-ends*
     *ssector-first* *ssector-count* *node-x* *node-y* *node-dx* *node-dy*
-    *node-bbox* *node-child* *sector-floor* *sector-ceiling* *sector-tag*
+    *node-bbox* *node-child* *sector-floor* *sector-ceiling* *sector-tag* *sector-sky*
     *line-v1* *line-v2* *line-flags* *line-special* *line-tag* *line-front* *line-back*
     *blockmap* *bsp-root* *player-start*
     *thing-type* *thing-x* *thing-y* *thing-angle* *thing-flags*))
@@ -550,26 +674,38 @@ took and the sum of its numbers to OZ: //download//load.text."
       (ferror nil "Map file: a blockmap grid outside 1 to 256 cells each way"))
     ;; Two tables stand for single values.
     (setq *bsp-root* (aref *bsp-root* 0)
-          *player-start* (listarray *player-start*)
-          *ssector-seen* (make-array (array-length *ssector-first*)))
-    (dotimes (i (array-length *ssector-seen*)) (aset -1 *ssector-seen* i))
+          *player-start* (listarray *player-start*))
     (let ((took (- (time:microsecond-time) start)))
       (when report
         (with-open-file (s "OZ: //download//load.text" ':direction ':output)
           (format s "load ~A macroinstructions ~D checksum ~D~%" file took *load-sum*))))))
 
 (defun doom-setup ()
-  "Make the sine table and the view buffer; clear the Listener."
+  "Make the sine table, the view buffer and the play window, and put the
+play window up."
   (or *sine* (setq *sine* (make-sine-table)))
-  (or *buffer*
+  (or (and *buffer* (= (tv:sheet-width *buffer*) (* *view-width* *pixel*))
+           (= (tv:sheet-height *buffer*) (* *view-height* *pixel*)))
       (setq *buffer* (tv:make-window 'tv:window ':superior tv:main-screen
                                      ':left 0 ':top 0
-                                     ':width *view-width* ':height *view-height*
+                                     ':width (* *view-width* *pixel*)
+                                     ':height (* *view-height* *pixel*)
                                      ':borders nil ':label nil ':blinker-p nil
                                      ':save-bits t ':deexposed-typeout-action ':permit)))
   (setq *buffer-array* (tv:sheet-bit-array *buffer*))
+  (or *play-window*
+      (setq *play-window* (tv:make-window 'tv:window ':superior tv:main-screen
+                                          ':left 0 ':top 0
+                                          ':width (tv:sheet-inside-width tv:main-screen)
+                                          ':height (tv:sheet-inside-height tv:main-screen)
+                                          ':borders nil ':label nil ':blinker-p nil
+                                          ':save-bits t ':deexposed-typeout-action ':permit)))
+  (setq *view-left* (max 0 (truncate (- (tv:sheet-inside-width *play-window*)
+                                        (* *view-width* *pixel*)) 2))
+        *view-top* (max 0 (truncate (- (tv:sheet-inside-height *play-window*)
+                                       (* *view-height* *pixel*) *status-height*) 2)))
   (send terminal-io ':clear-input)
-  (send terminal-io ':clear-screen))
+  (play-screen-on))
 
 (defun doom-place (forward turn)
   "Put the viewer FORWARD map units ahead of player 1's start, turned
@@ -595,3 +731,12 @@ TURN degrees to the left."
   "Draw N frames of one view, for measuring a frame's cost."
   (doom-place forward turn)
   (dotimes (i n) i (render-frame)))
+
+(defun doom-frames-report (n &optional (forward 0) (turn 0))
+  "DOOM-FRAMES, then write the macroinstructions they took and the spans
+of the last to OZ: //download//frames.text."
+  (let ((start (time:microsecond-time)))
+    (doom-frames n forward turn)
+    (let ((took (- (time:microsecond-time) start)))
+      (with-open-file (s "OZ: //download//frames.text" ':direction ':output)
+        (format s "frames ~D macroinstructions ~D lines ~D~%" n took *lines-drawn*)))))

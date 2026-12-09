@@ -1,0 +1,31 @@
+#!/usr/bin/env ruby
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+# frozen_string_literal: true
+
+# usage: wad2sprites [--notice COPYING] WAD MAP OUT.spr
+#
+# Writes the outline pictures of the things map MAP of WAD uses, the
+# monsters and the pistol as a sprite file for lisp/sprites.lisp
+# (tools/sprites.rb). --notice embeds a licence text (Freedoom's
+# COPYING) as comments, so the converted pictures carry it.
+
+require "optparse"
+require_relative "sprites"
+
+notice = nil
+OptionParser.new do |opts|
+  opts.banner = "usage: wad2sprites [--notice FILE] WAD MAP OUT.spr"
+  opts.on("--notice FILE", "licence text to embed") { notice = File.read(_1, encoding: "UTF-8") }
+end.parse!
+abort "usage: wad2sprites [--notice FILE] WAD MAP OUT.spr" unless ARGV.size == 3
+
+wad_path, name, out = ARGV
+begin
+  bytes = File.binread(wad_path)
+  File.write(out, Sprites.sprite_file(bytes, Wad.read_map(bytes, name.upcase),
+                                      source: File.basename(wad_path), notice: notice))
+rescue Wad::Error => e
+  abort "wad2sprites: #{wad_path}: #{e.message}"
+end
+warn "#{name}: #{File.size(out)} bytes"

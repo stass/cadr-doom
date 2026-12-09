@@ -1,4 +1,4 @@
-# Levels: from a WAD to a wireframe view
+# Levels: from a WAD to an outline view
 
 ## Freedoom
 
@@ -26,8 +26,15 @@ unzip freedoom-0.13.0.zip
 ```sh
 F=/Volumes/Optaine/lispm/doom/freedoom/freedoom-0.13.0
 tools/wad2map --notice $F/COPYING.txt $F/freedoom1.wad E1M1 /Volumes/Optaine/lispm/doom/maps/e1m1.map
-ruby test/wad_test.rb
+tools/wad2sprites --notice $F/COPYING.txt $F/freedoom1.wad E1M1 /Volumes/Optaine/lispm/doom/maps/e1m1.spr
+ruby test/wad_test.rb && ruby test/sprites_test.rb
 ```
+
+The map file holds a table of the sectors open to the sky
+(`*SECTOR-SKY*`, ceiling flat `F_SKY1`); a map file without it does not
+load. `tools/wad2sprites` writes the sprite file
+`docs/play.md` ("Drawing") describes: the pictures of the thing types
+the map uses, the monsters and the pistol, as outlines.
 
 `tools/wad.rb` reads the WAD directory, the eight lumps after the map
 marker (THINGS, LINEDEFS, SIDEDEFS, VERTEXES, SEGS, SSECTORS, NODES,
@@ -96,10 +103,11 @@ why the map file is not Lisp.
 | `R_RenderBSPNode` (r_bsp.c) | `render-bsp-node` | as is: near child first, far child if its box may show |
 | `R_PointOnSide` (r_main.c) | `point-on-side` | as is, in map units |
 | `R_CheckBBox`, `checkcoord` (r_bsp.c) | `check-bbox` | same corners; columns by projection instead of view angles |
-| `R_Subsector` (r_bsp.c) | the subsector case of `render-bsp-node` | segs only (no planes, no sprites) |
+| `R_Subsector` (r_bsp.c) | the subsector case of `render-bsp-node` | segs, and its things (`add-sprites`, lisp/sprites.lisp); no planes |
 | `R_AddLine` (r_bsp.c) | `add-line` | same cases: solid wall, closed door, window, invisible line |
 | `R_ClipSolidWallSegment`, `R_ClipPassWallSegment` (r_bsp.c) | the same names | the `solidsegs` list as two arrays |
-| `R_StoreWallRange` (r_segs.c) | `store-wall-range` | edges instead of textured columns |
+| `R_StoreWallRange`, `R_RenderSegLoop` (r_segs.c) | `store-wall-range` | edges instead of textured columns, inside each column's open rows |
+| `ceilingclip`, `floorclip` (r_plane.c) | `*ceiling-clip*`, `*floor-clip*` | the rows each column still has open |
 | `R_PointInSubsector` (r_main.c) | `point-sector` | for the eye's floor |
 | `VIEWHEIGHT` (p_local.h) | `*eye-height*` | 41 |
 
@@ -122,27 +130,13 @@ What differs:
   as off its screen edge, and a box edge wholly inside the near plane
   counts as visible unless clearly behind, so the box check errs towards
   drawing.
-* **Drawing.** A one-sided wall gets its top and bottom edges and, at
-  the ends of its linedef, its vertical edges. A two-sided line gets an
-  edge at each floor or ceiling height that changes across it: the near
-  sector's height always, the far one's where it closes off part of the
-  opening (an upper or lower wall), with vertical edges for those parts.
-  A projected wall edge is straight, so each visible column range gets
-  one `%draw-line` per edge, from rows computed at its ends; lines are
-  clipped to the view's rows in Lisp.
-* **Not done.** No floor and ceiling clipping (Doom's `floorclip` and
-  `ceilingclip`): edges behind a window are drawn over its upper and
-  lower walls. Doom clips column by column as it fills them; here an
-  edge is one `%draw-line`, and clipping it against per-column limits
-  means stepping along it in Lisp, column by column. An estimate, not a
-  measurement: a compiled step costs of the order of 100
-  microinstructions, and the start view's 324 edges run tens to hundreds
-  of columns each, so that adds one to a few million a frame, as much as
-  the whole frame costs now. Sampling only some columns
-  costs less but cuts edges in the wrong places. So it is left out
-  until a cheaper form turns up. No floors, ceilings, sprites, lighting
-  or textures (a line whose sectors differ only in those is not drawn).
-* **Aspect.** The view is 512 by 320 (Doom's 320 by 200 times 1.6), with
+* **Drawing.** Edges only, white on black, with hidden lines removed
+  column by column as Doom fills its columns; `docs/play.md`
+  ("Drawing") describes it. A line whose sectors differ only in
+  textures or light is not drawn. No floors, ceilings, lighting or
+  textures.
+* **Aspect.** The view is 384 by 240 view pixels (Doom's 320 by 200
+  times 1.2), each 2 by 2 screen pixels, with
   Doom's 90 degree field of view; heights are scaled by 1.2 more, as
   Doom's pixels were 1.2 times taller than wide on a 4:3 monitor.
 
@@ -160,9 +154,12 @@ From player 1's start in E1M1 (`(doom-show FORWARD TURN)`), in
 
 ### Cost of a frame
 
-The start view, `(doom-frames 10)` against `(doom-frames 00)` (same keys
-typed), per frame, measured as `README.md` says. Each step keeps the
-ones before it; every step draws the same 280 lines, pixel for pixel.
+The walk's cost, measured on the start view with edges drawn as whole
+lines (no per-column clipping), `(doom-frames 10)` against
+`(doom-frames 00)` (same keys typed), per frame, as `README.md` says.
+Each step keeps the ones before it; every step draws the same 280
+lines, pixel for pixel. `docs/play.md` ("What drawing costs") has the
+cost of the outline view with its column work.
 
 | Step | Microinstructions | Saved |
 | --- | --- | --- |

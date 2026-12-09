@@ -109,23 +109,60 @@ shot straight and the later ones off by up to 1/64 turn, as Doom's.
 
 ### Drawing
 
-Things are drawn after the walls, each as a line figure facing the
-viewer, scaled by its depth: a stick figure for a zombieman, one with a
-square head and a gun for a shotgun guy, one with horns and raised
-arms for an imp, a wide body on four legs for a demon, two crossed lines
-on the floor for a dead monster, a diamond for an item (with a cross for
-health, a box for bullets), a box for a barrel and a pillar for the
-other obstacles. A crosshair, the pistol and, for 7 tics after a shot,
-a muzzle flash are drawn over the view. Health, bullets and kills are
-written under the view when they change.
+The view is drawn as Quandoom draws Doom: white edges on black, hidden
+lines removed. `lisp/render.lisp` keeps Doom's renderer structure
+(linuxdoom-1.10 r_bsp.c, r_segs.c, r_plane.c): the BSP walk goes front
+to back, `solidsegs` keeps it out of columns a solid wall has covered,
+and per column `*ceiling-clip*` and `*floor-clip*` (Doom's ceilingclip
+and floorclip) hold the rows still open. `store-wall-range` steps a
+seg's edges across its columns as `R_RenderSegLoop` steps its texture
+rows: the front ceiling's and floor's edge where they meet the seg (on
+a two-sided line only where the height changes), the bottom of an upper
+wall and the top of a lower wall. Each edge is drawn only over the
+columns where its row is open, as one line per run of such columns;
+where it falls more than a row from one column to the next, that
+column's rows are plotted inside its open rows instead, so a steep edge
+cannot cross a nearer wall between columns. Vertical edges stand at the
+linedef's ends. Then the seg narrows the open rows as Doom's does: a
+solid wall closes its columns, a two-sided line closes the rows above
+its front ceiling (or its upper wall) and below its front floor (or its
+lower wall). Floors and ceilings stay black. Between two sectors open
+to the sky the ceilings count as one (Doom's sky hack), so no upper wall
+stands in the sky; the converter marks those sectors (`*sector-sky*`).
 
-Doom clips each sprite against the walls drawn in front of it (the
-drawsegs' silhouettes). Here the BSP walk marks each subsector it
-reaches, and a thing is drawn whenever its subsector was reached and it
-stands at least 8 units ahead; nothing clips it. A thing behind a
-window's lower or upper wall, or past a two-sided line whose far side
-is hidden only by height, shows through. Clipping each thing by a sight
-trace would cost about as much as the walls themselves.
+The view is 384 by 240 view pixels, Doom's 320 by 200 scaled by 1.2,
+each pixel 2 by 2 screen pixels: 768 by 480, the screen's width. It is
+drawn into a buffer and copied to the play window, a black window over
+the whole screen that also takes the keys; Q puts it away and gives the
+screen and the keys back to the Listener.
+
+Things are drawn from Freedoom's sprites. `tools/wad2sprites` reads the
+picture each thing type of the map shows standing (the front view) and,
+for a monster, its last death frame, and the pistol and its flash; it
+scales each to six sizes (1.2 to 0.21 view pixels a picture pixel,
+heights 1.2 times more) and keeps an outline: the boundary of the
+opaque pixels, and pixels whose brightness differs from the next one
+right or below by 40 of 255 or more, which gives faces and guns their
+detail. It also keeps the opaque pixels as a mask. `lisp/sprites.lisp`
+loads them (`sprites-load`); a thing at depth Z takes the size nearest
+its scale 192 / Z. Each is first drawn as its mask in black, so it hides
+the edges behind it, then its outline in white.
+
+Doom clips each sprite against the drawsegs nearer than it
+(`R_DrawSprite`). Here a thing takes a copy of its columns' open rows
+when the BSP walk reaches its subsector, before that subsector's walls:
+those rows are what every nearer wall left open. After the walls the
+things are drawn far to near, each column only inside its copy, a
+`bitblt` per run of columns whose open rows are the same; so a thing
+never shows through a nearer wall. A thing whose picture reaches past
+its subsector into a nearer one is not clipped by the walls drawn
+between them; and a thing in a subsector the walk does not reach is not
+drawn.
+
+The pistol (and for 7 tics after a shot its flash) is drawn last, at
+the bottom of the view where `R_DrawPSprite` puts it on Doom's view.
+Ammo, health and kills are written in white under the view when they
+change.
 
 ### What differs from Doom
 
@@ -159,22 +196,31 @@ trace would cost about as much as the walls themselves.
 * **Sight** has no REJECT table, so every check walks the BSP along the
   line of sight; it is `P_CheckSight`'s own walk otherwise.
 
-### What things cost
+### What drawing costs
 
-Microinstructions, measured as `README.md` says, of `(doom-view-frames
-N THINGS 560 240 27)`: the view from the trench east of the start
-room toward two zombiemen, with five items and the pistol in view.
+Microinstructions, measured as `README.md` says (`doom-view-frames`, 10
+frames against none, same keys typed):
 
 | | Microinstructions |
 | --- | --- |
-| a frame without things (`THINGS` nil) | 1 680 000 |
-| a frame with things, the crosshair and the pistol | 1 867 000 |
-| setting up play (spawning 209 things, the first time the arctangent table) | 6 657 000 macroinstructions |
+| a frame of the start view without things (the walk and the walls' edges) | 6 856 000 |
+| a frame of the start view with its things and the pistol | 7 129 000 |
 
-Drawing things costs about 190 000 microinstructions a frame here, 11%.
-At ten times a CADR a frame with monsters in view takes 34 ms, 30
-frames a second; at a CADR's speed 0.34 s. Awake monsters add tics'
-work (sight checks, moves) that this does not count.
+Of a frame, the BSP walk, projection and clipping (as for the wireframe
+before it) take about 2.4 million; the rest is the column work of
+`store-wall-range`: about 1 700 column visits on the start view, each
+tens of macroinstructions of stepping, comparing and narrowing. Drawing
+is a small part: the start view draws about 230 lines and spans. At ten
+times a CADR a frame takes about 128 ms, 7.8 frames a second; at a
+CADR's speed 1.3 s. That misses the 15 frames a second aimed at: the
+walk alone allows about 18. Fewer columns would help only the column
+work (256 columns, 3 screen pixels each, would save roughly a third of
+it). `lisp/plot-speed.lisp` measured the drawing primitives: a 2 by 2
+`sys:%draw-rectangle` costs about 320 microinstructions and 9 more a
+screen row, a `bitblt` of the same 760, a short `sys:%draw-line` 400.
+
+Loading the sprite file (94 kilobytes) and expanding its pictures takes
+a few seconds of guest time at a CADR's speed; it is done once.
 
 ## The game clock
 
@@ -228,10 +274,14 @@ kilobytes.
 
 | Check | Player ended at | |
 | --- | --- | --- |
-| walk: W, A, W from the start | (227, 302) | crossing the hall's lift lines lowered the lift (sector 98) to -124 |
+| walk: W, A, W from the start | (-123, 290) | |
 | wall: W from (-416, 256) facing north | (-416, 432) | stopped by the wall at y = 448 (16 units of radius); stepped up onto a 16-unit ledge on the way |
 | closed: W from (496, 712) facing the door at x = 544 | (528, 712) | stopped by the closed door |
 | open: E, then wait, from there | (496, 712) | the door's ceiling up at -12 |
-| door: E, wait, W | (749, 712) | through the door into the room beyond |
-| fight: F held 3 million boundaries from (560, 240) facing 27 degrees | (491, 234) | a zombieman dead after 8 shots (42 bullets left; it dropped a clip); the player, shot and pushed back, at 50 health |
-| hurt: stand 6 million boundaries there | (437, 218) | the zombiemen woke, came and shot: 8 health left after 502 tics |
+| door: E, wait, W | (615, 712) | through the door into the room beyond |
+| fight: F held 6 million boundaries from (560, 240) facing 27 degrees | (540, 238) | a zombieman dead (41 bullets left); the player, shot, at 86 health |
+| hurt: stand 10 million boundaries there | (503, 233) | the zombiemen woke, came and shot: 59 health left after 304 tics |
+
+A frame takes more than the 8 tics a frame may run, so in these
+deterministic runs the game goes at about half the clock's pace; the
+scripts hold keys long enough for that.

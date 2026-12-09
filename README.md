@@ -1,10 +1,12 @@
 # lispm-doom
 
-A wireframe Doom for the MIT CADR Lisp Machine: a Zetalisp program for
-System 100 that draws Doom levels as lines, run here inside the
+An outline Doom for the MIT CADR Lisp Machine: a Zetalisp program for
+System 100 that draws Doom levels as white edges on black, with hidden
+lines removed, run here inside the
 [webcadr](https://github.com/stass/webcadr) emulator. The renderer is a
-translation of id Software's Doom renderer (BSP walk, wall segments)
-into Lisp; the levels come from [Freedoom](https://github.com/freedoom/freedoom).
+translation of id Software's Doom renderer (BSP walk, wall columns,
+sprite clipping) into Lisp; the levels and the pictures of monsters,
+items and the pistol come from [Freedoom](https://github.com/freedoom/freedoom).
 
 This is a guest program: it runs on the emulated machine and is not part
 of the emulator.
@@ -19,13 +21,16 @@ and for the Freedoom levels' BSD-3-Clause licence).
 | `lisp/hello.lisp` | smoke test of the development loop |
 | `lisp/speed.lisp` | speed test: arithmetic, line drawing, clear and blit, a model frame |
 | `lisp/input.lisp` | input test: polling keys without blocking |
-| `lisp/render.lisp` | the wireframe renderer: loads a map file and draws a view |
+| `lisp/plot-speed.lisp` | speed test: plotting a point or a short span by rectangle, `bitblt`, `aset` and line |
+| `lisp/render.lisp` | the renderer: loads a map file and draws a view's edges on the play window |
 | `lisp/world.lisp` | collision, the player's movement and height, using lines, doors and lifts |
-| `lisp/things.lisp` | things: monsters and their AI, items, obstacles, the pistol, health and ammo, and their drawing |
+| `lisp/things.lisp` | things: monsters and their AI, items, obstacles, the pistol, health and ammo |
+| `lisp/sprites.lisp` | loads the outline pictures; draws things clipped by the walls, the pistol and the status line |
 | `lisp/play.lisp` | playing the map: keys, tics, `(doom-play)` |
 | `lisp/doom.lisp` | the entry file: loads the renderer, the world, the things, the player and E1M1, and starts play |
 | `tools/wad2map`, `tools/wad.rb` | converts a map of a Doom WAD to the map file the guest loads |
-| `test/wad_test.rb` | the converter's tests (`ruby test/wad_test.rb`) |
+| `tools/wad2sprites`, `tools/sprites.rb` | converts the sprites a map uses, and the pistol, to outline pictures the guest loads |
+| `test/wad_test.rb`, `test/sprites_test.rb` | the converters' tests (`ruby test/wad_test.rb`, `ruby test/sprites_test.rb`) |
 | `tools/run-on-lispm` | runs a Lisp file on the emulated machine, headless, and saves the screen |
 | `tools/events.mjs` | writes the key-event log `run-on-lispm` replays |
 | `tools/check-play` | plays E1M1 headless: a walk, a wall, a closed and an opened door, a fight; checks where the player stops, that a monster dies and that monsters hurt, and saves the views |
@@ -109,10 +114,13 @@ tools/run-on-lispm -u $M/e1m1.map -o e1m1.png lisp/render.lisp \
   '(progn (doom-load "OZ: //upload//e1m1.map") (doom-setup) (doom-show 0 0) (sys:%halt))'
 ```
 
-`(doom-show FORWARD TURN)` draws the view from player 1's start moved
-FORWARD map units ahead and turned TURN degrees to the left, at the top
-left of the Listener, and writes what it drew to `download/view.text`.
-`(doom-frames N)` draws the start view N times, for measuring.
+`(doom-show FORWARD TURN)` puts up the play window (black, over the
+whole screen), draws the view from player 1's start moved FORWARD map
+units ahead and turned TURN degrees to the left, and writes what it drew
+to `download/view.text`. `(doom-frames N)` draws the start view N times,
+for measuring; `(doom-frames-report N)` also writes the
+macroinstructions they took to `download/frames.text`. The window stays
+up; `(play-screen-off)` gives the screen back to the Listener.
 
 ## Playing
 
@@ -150,18 +158,20 @@ deterministic `lm` run (`run-on-lispm`) it counts macroinstructions.
 
 On the webcadr page (it starts at the Listener, logged in):
 
-1. Make `e1m1.map` as `docs/levels.md` says (Freedoom is not in this
-   repository).
-2. Upload `lisp/render.lisp`, `lisp/world.lisp`, `lisp/things.lisp`, `lisp/play.lisp`, `lisp/doom.lisp` and
-   `e1m1.map` with the page's Upload command; uploaded files appear on
+1. Make `e1m1.map` and `e1m1.spr` as `docs/levels.md` says (Freedoom is
+   not in this repository).
+2. Upload `lisp/render.lisp`, `lisp/world.lisp`, `lisp/things.lisp`,
+   `lisp/sprites.lisp`, `lisp/play.lisp`, `lisp/doom.lisp`, `e1m1.map`
+   and `e1m1.spr` with the page's Upload command; uploaded files appear on
    the file server under `OZ: /upload/` (webcadr's
    `docs/things-to-try.md`, item 27).
 3. Type `(load "OZ: //upload//doom.lisp")` and press Return. Loading the
    map, compiling the code and setting up play take about 39 million
-   macroinstructions, so it takes a while; then the view appears at the
-   top left.
+   macroinstructions, so it takes a while; then the play window covers
+   the screen: the view, black with white edges, and the status line
+   under it.
 
-Headless, `tools/check-play MAP/e1m1.map` plays seven key scripts under
+Headless, `tools/check-play MAP/e1m1.map` (with `e1m1.spr` beside it) plays seven key scripts under
 `run-on-lispm`: a walk from the start (hold W, turn left with A, hold W
 again), walking into the start room's north wall, walking into the
 first closed door on the way, opening that door with E (and waiting,

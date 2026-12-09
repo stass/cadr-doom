@@ -97,9 +97,9 @@
     (sarg-die4 4 fall sarg-die5) (sarg-die5 4 nil sarg-dead) (sarg-dead -1 nil nil)))
 
 ;;; The classes of thing (mobjinfo), each
-;;;   (FIGURE TYPES KIND RADIUS HEIGHT HEALTH SPEED PAINCHANCE
+;;;   (NAME TYPES KIND RADIUS HEIGHT HEALTH SPEED PAINCHANCE
 ;;;    SPAWN SEE PAIN MELEE MISSILE DEATH DROP)
-;;; FIGURE names its drawing in *FIGURES*; TYPES are the map's thing
+;;; NAME names the class (lisp/sprites.lisp draws by type); TYPES are the map's thing
 ;;; types; KIND is MONSTER (solid, shootable, has states), ITEM (picked up
 ;;; when it is health or bullets) or OBSTACLE (solid). Monsters' numbers
 ;;; are info.c's; the rest stand still and need only a size. Obstacles
@@ -120,39 +120,17 @@
     (pillar (26 43 47 48 2028) obstacle 16 56)
     (pillar (54) obstacle 32 56)))
 
-;;; The figures, each a list of lines (A B C D) from A eighths of the
-;;; thing's radius right of its centre and B sixteenths of its height up
-;;; from its feet, to C and D. They face the viewer whatever the thing's
-;;; angle.
-(defconst *figures*
-  '((zombie (0 16 2 14) (2 14 0 12) (0 12 -2 14) (-2 14 0 16)
-            (0 12 0 6) (-5 8 0 11) (0 11 5 8) (-3 0 0 6) (0 6 3 0))
-    (shotgun (-2 16 2 16) (2 16 2 12) (2 12 -2 12) (-2 12 -2 16)
-             (0 12 0 6) (-3 9 0 11) (0 11 2 10) (-1 10 8 10) (-3 0 0 6) (0 6 3 0))
-    (imp (0 15 2 13) (2 13 0 11) (0 11 -2 13) (-2 13 0 15) (-2 13 -3 16) (2 13 3 16)
-         (0 11 0 6) (-6 15 0 10) (0 10 6 15) (-4 0 0 6) (0 6 4 0))
-    (demon (-8 11 8 11) (8 11 8 4) (8 4 -8 4) (-8 4 -8 11)
-           (-4 15 0 11) (0 11 4 15) (-4 15 -5 17) (4 15 5 17)
-           (-7 4 -7 0) (-3 4 -3 0) (3 4 3 0) (7 4 7 0))
-    (corpse (-8 0 8 2) (-8 2 8 0))
-    (health (0 16 4 8) (4 8 0 0) (0 0 -4 8) (-4 8 0 16) (-2 8 2 8) (0 11 0 5))
-    (ammo (-4 0 4 0) (4 0 4 10) (4 10 -4 10) (-4 10 -4 0) (-4 6 4 6))
-    (item (0 16 4 8) (4 8 0 0) (0 0 -4 8) (-4 8 0 16))
-    (barrel (-8 0 8 0) (8 0 8 16) (8 16 -8 16) (-8 16 -8 0) (-8 5 8 5) (-8 11 8 11))
-    (pillar (-3 0 -3 16) (3 0 3 16) (-5 16 5 16) (-5 0 5 0))))
-
 ;;; Per state, made by SETUP-CLASSES from *STATE-TABLE*; a state's index
 ;;; is its name's THING-STATE property.
 (defvar *state-tics*) (defvar *state-action*) (defvar *state-next*)
 
 ;;; Per class, made by SETUP-CLASSES from *THING-CLASSES*. A class
 ;;; without a state for something has -1 there.
-(defvar *class-figure*) (defvar *class-kind*) (defvar *class-radius*) (defvar *class-height*)
+(defvar *class-kind*) (defvar *class-radius*) (defvar *class-height*)
 (defvar *class-health*) (defvar *class-speed*) (defvar *class-painchance*)
 (defvar *class-spawn*) (defvar *class-see*) (defvar *class-pain*) (defvar *class-melee*)
 (defvar *class-missile*) (defvar *class-death*) (defvar *class-drop*)
 (defvar *type-class* nil "An alist from thing type to class.")
-(defvar *corpse-figure*)
 
 (defcompiled state-index (name)
   (if name (get name 'thing-state) -1))
@@ -168,16 +146,14 @@
       (aset (third (car rows)) *state-action* i)
       (aset (state-index (fourth (car rows))) *state-next* i)))
   (let ((n (length *thing-classes*)))
-    (setq *class-figure* (make-array n) *class-kind* (make-array n) *class-radius* (make-array n)
+    (setq *class-kind* (make-array n) *class-radius* (make-array n)
           *class-height* (make-array n) *class-health* (make-array n) *class-speed* (make-array n)
           *class-painchance* (make-array n) *class-spawn* (make-array n) *class-see* (make-array n)
           *class-pain* (make-array n) *class-melee* (make-array n) *class-missile* (make-array n)
           *class-death* (make-array n) *class-drop* (make-array n)
-          *type-class* nil
-          *corpse-figure* (cdr (assq 'corpse *figures*)))
+          *type-class* nil)
     (do ((rows *thing-classes* (cdr rows)) (i 0 (1+ i))) ((null rows))
       (let ((row (car rows)))
-        (aset (cdr (assq (nth 0 row) *figures*)) *class-figure* i)
         (dolist (type (nth 1 row)) (setq *type-class* (cons (cons type i) *type-class*)))
         (aset (nth 2 row) *class-kind* i)
         (aset (nth 3 row) *class-radius* i)
@@ -811,77 +787,3 @@ level again (PLAY-RESTART in lisp/play.lisp)."
   (setq *view-z* (min (ash (+ *pz* *p-view-height*) -8) (- *p-ceiling* 4)))
   (run-thinkers)
   (when use (play-restart)))
-
-;;; Drawing
-
-(defcompiled fig-line (x0 y0 x1 y1)
-  "Draw (X0,Y0)-(X1,Y1) clipped to the view."
-  (when (> x0 x1)
-    (let ((x x0) (y y0)) (setq x0 x1 y0 y1 x1 x y1 y)))
-  (let ((xmax (1- *view-width*)))
-    (unless (or (< x1 0) (> x0 xmax))
-      (when (< x0 0)
-        (setq y0 (+ y0 (truncate (* (- y1 y0) (- x0)) (- x1 x0))) x0 0))
-      (when (> x1 xmax)
-        (setq y1 (+ y1 (truncate (* (- y0 y1) (- x1 xmax)) (- x1 x0))) x1 xmax))
-      (draw-line x0 y0 x1 y1))))
-
-(defcompiled draw-figure (lines x y w h)
-  "Draw the figure LINES (see *FIGURES*) with its centre's foot at column
-X, row Y, W columns to its radius and H rows tall."
-  (dolist (l lines)
-    (fig-line (+ x (ash (* w (first l)) -3)) (- y (ash (* h (second l)) -4))
-              (+ x (ash (* w (third l)) -3)) (- y (ash (* h (fourth l)) -4)))))
-
-(defcompiled draw-things ()
-  "Draw each thing in front of the viewer that stands in a subsector this
-frame's BSP walk reached, as its figure facing the viewer; a dead
-monster as a corpse. Not clipped by walls: a thing in a reached
-subsector shows even where a nearer wall hides part of it."
-  (let ((frame *frame-number*) (seen *ssector-seen*) (vx *view-x*) (vy *view-y*) (vz *view-z*))
-    (dotimes (th *th-count*)
-      (when (and (zerop (logand *mf-removed* (aref *th-flags* th)))
-                 (= (aref seen (aref *th-ss* th)) frame))
-        (let* ((dx (- (aref *th-x* th) vx)) (dy (- (aref *th-y* th) vy))
-               (z (view-depth dx dy)))
-          (when (>= z *min-thing-depth*)
-            (let* ((class (aref *th-class* th))
-                   (x (+ *center-x* (truncate (* (view-right dx dy) *focal-x*) z)))
-                   (w (truncate (* (aref *class-radius* class) *focal-x*) z)))
-              (when (and (>= (+ x w) 0) (< (- x w) *view-width*))
-                (draw-figure (if (plusp (aref *th-health* th)) (aref *class-figure* class) *corpse-figure*)
-                             x (- *center-y* (truncate (* (- (aref *th-z* th) vz) *focal-y*) z))
-                             w (truncate (* (aref *class-height* class) *focal-y*) z))))))))))
-
-(defcompiled draw-weapon ()
-  "The crosshair, the pistol at the bottom of the view and, for 7 tics
-after a shot (S_PISTOLFLASH), its muzzle flash."
-  (draw-line 249 160 253 160) (draw-line 259 160 263 160)
-  (draw-line 256 153 256 157) (draw-line 256 163 256 167)
-  (draw-line 250 319 250 292) (draw-line 262 319 262 292) (draw-line 250 292 262 292)
-  (draw-line 253 292 253 280) (draw-line 259 292 259 280) (draw-line 253 280 259 280)
-  (when (plusp *flash-tics*)
-    (draw-line 256 274 256 254) (draw-line 252 276 238 266) (draw-line 260 276 274 266)
-    (draw-line 251 279 234 280) (draw-line 261 279 278 280)
-    (draw-line 254 275 246 258) (draw-line 258 275 266 258)))
-
-(defcompiled draw-overlay ()
-  "Draw the things and the weapon into the view buffer."
-  (let ((buffer *buffer*))
-    (tv:prepare-sheet (buffer)
-      (draw-things)
-      (unless *p-dead* (draw-weapon)))))
-
-;;; The status line under the view, written only when it changes.
-(defvar *hud-health* -1) (defvar *hud-ammo* -1) (defvar *hud-kills* -1) (defvar *hud-dead* nil)
-
-(defcompiled show-hud ()
-  "Write health, bullets and kills under the view, and on death how to
-start again."
-  (unless (and (= *hud-health* *p-health*) (= *hud-ammo* *p-ammo*) (= *hud-kills* *kills*)
-               (eq *hud-dead* *p-dead*))
-    (setq *hud-health* *p-health* *hud-ammo* *p-ammo* *hud-kills* *kills* *hud-dead* *p-dead*)
-    (send terminal-io ':set-cursorpos 0 (+ *view-height* 8))
-    (send terminal-io ':clear-eol)
-    (format terminal-io "HEALTH ~D%   AMMO ~D   KILLS ~D OF ~D" *p-health* *p-ammo* *kills* *monster-total*)
-    (when *p-dead* (format terminal-io "   YOU DIED: press E to start again"))))

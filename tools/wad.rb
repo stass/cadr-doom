@@ -35,11 +35,13 @@ module Wad
     "SEGS" => [12, "S<2s<S<s<2", %i[v1 v2 angle line side offset]],
     "SSECTORS" => [4, "S<2", %i[count first]],
     "NODES" => [28, "s<12S<2", %i[x y dx dy rt rb rl rr lt lb ll lr right left]],
-    "SECTORS" => [26, "s<2a8a8s<3", %i[floor ceiling floorpic ceilingpic light special tag]]
+    "SECTORS" => [26, "s<2Z8Z8s<3", %i[floor ceiling floorpic ceilingpic light special tag]]
   }.freeze
 
   NO_SIDE = 0xFFFF            # sidenum of a missing side
   SUBSECTOR_BIT = 0x8000      # NF_SUBSECTOR in a node child
+  # The ceiling flat that shows the sky (r_sky.c's skyflatnum, F_SKY1).
+  SKY_FLAT = "F_SKY1"
   TWO_SIDED = 4               # ML_TWOSIDED linedef flag
   PLAYER1_START = 1           # thing type
   # Thing types P_SpawnMapThing does not spawn as things: the player
@@ -63,7 +65,7 @@ module Wad
   Map = Data.define(:name, :vertex_x, :vertex_y, :seg_v1, :seg_v2, :seg_front,
                     :seg_back, :seg_ends, :ssector_first, :ssector_count,
                     :node_x, :node_y, :node_dx, :node_dy, :node_bbox,
-                    :node_child, :sector_floor, :sector_ceiling, :sector_tag,
+                    :node_child, :sector_floor, :sector_ceiling, :sector_tag, :sector_sky,
                     :line_v1, :line_v2, :line_flags, :line_special, :line_tag,
                     :line_front, :line_back, :blockmap, :bsp_root, :player_start,
                     :thing_type, :thing_x, :thing_y, :thing_angle, :thing_flags)
@@ -139,6 +141,7 @@ module Wad
       node_child: children,
       sector_floor: sectors.map { _1[:floor] }, sector_ceiling: sectors.map { _1[:ceiling] },
       sector_tag: sectors.map { _1[:tag] },
+      sector_sky: sectors.map { _1[:ceilingpic].upcase == SKY_FLAT ? 1 : 0 },
       line_v1: parts["LINEDEFS"].map { _1[:v1] }, line_v2: parts["LINEDEFS"].map { _1[:v2] },
       line_flags: parts["LINEDEFS"].map { _1[:flags] }, line_special: parts["LINEDEFS"].map { _1[:special] },
       line_tag: parts["LINEDEFS"].map { _1[:tag] },

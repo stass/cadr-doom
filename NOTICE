@@ -19,11 +19,14 @@ files still carry the earlier DOOM Source Code License text, which the GPL
 release superseded. This program is therefore distributed under GPL
 version 2 only.
 
-The levels come from Freedoom (https://github.com/freedoom/freedoom),
-copyright the Contributors to the Freedoom project, used under its
-BSD-3-Clause licence. Freedoom data converted for this program carries
-Freedoom's copyright notice and licence text with it (COPYING.txt of
-the release zip, at the end of this file). No id Software game data
+The levels and the pictures of monsters, items and the pistol come from
+Freedoom (https://github.com/freedoom/freedoom), copyright the
+Contributors to the Freedoom project, used under its BSD-3-Clause
+licence. tools/wad2map and tools/wad2sprites convert them (the pictures
+to scaled outlines) into files that are not part of this repository;
+each converted file carries Freedoom's copyright notice and licence
+text with it (COPYING.txt of the release zip, at the end of this
+file). No id Software game data
 (doom.wad, doom2.wad) is used or needed.
 
 The program runs on the MIT Lisp Machine System 100 (Zetalisp), here

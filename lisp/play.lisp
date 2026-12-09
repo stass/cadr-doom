@@ -38,7 +38,7 @@
   "Throw away the characters typed so far; note a use key in
 *USE-TAPPED* and fire in *FIRE-TAPPED*, and return true if Q was among
 them, so a tap shorter than a frame still counts."
-  (do ((c (send terminal-io ':tyi-no-hang) (send terminal-io ':tyi-no-hang))
+  (do ((c (send *play-window* ':tyi-no-hang) (send *play-window* ':tyi-no-hang))
        (quit nil))
       ((null c) quit)
     (cond ((memq c '(#/q #/Q)) (setq quit t))
@@ -115,16 +115,19 @@ the player at the start with Doom's health and bullets."
 
 (defun doom-play (&optional x y degrees)
   "Play the loaded map from player 1's start, or from (X,Y) facing
-DEGREES, until Q, then give the Listener back."
+DEGREES, until Q, on the play window over the whole screen; then give
+the screen back to the Listener."
   (play-setup x y degrees)
   ;; Keys typed while setting up do not act on the first frame.
-  (send terminal-io ':clear-input)
-  (let ((start (time:microsecond-time)))
-    (setq *play-frames* (play-loop)
-          *play-time* (- (time:microsecond-time) start)))
-  (drain-input)
-  (send terminal-io ':clear-input)
-  (send terminal-io ':clear-screen)
+  (send *play-window* ':clear-input)
+  ;; However play ends, even by an error or an abort, the Listener gets
+  ;; the screen back.
+  (unwind-protect
+      (let ((start (time:microsecond-time)))
+        (setq *play-frames* (play-loop)
+              *play-time* (- (time:microsecond-time) start))
+        (drain-input))
+    (play-screen-off))
   *play-frames*)
 
 (defun doom-play-report ()

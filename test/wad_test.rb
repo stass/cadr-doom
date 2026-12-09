@@ -35,7 +35,7 @@ class WadTest < Minitest::Test
      ["SEGS", segs.map { |v1, v2, line, side| [v1, v2, 0, line, side, 0].pack("S<2s<S<s<2") }.join],
      ["SSECTORS", [[4, 0], [4, 4]].map { _1.pack("S<2") }.join],
      ["NODES", nodes.map { _1.pack("s<12S<2") }.join],
-     ["SECTORS", [[0, 128, 0], [16, 112, 5]].map { |f, c, tag| [f, c, "FLOOR", "CEIL", 160, 0, tag].pack("s<2a8a8s<3") }.join],
+     ["SECTORS", [[0, 128, 0, "CEIL"], [16, 112, 5, "F_SKY1"]].map { |f, c, tag, pic| [f, c, "FLOOR", pic, 160, 0, tag].pack("s<2a8a8s<3") }.join],
      ["REJECT", ""],
      ["BLOCKMAP", blockmap]]
   end
@@ -66,6 +66,7 @@ class WadTest < Minitest::Test
     assert_equal [0, 0, 0, 0, 1, 1, 1], m.line_front
     assert_equal [-1, -1, -1, 1, -1, -1, -1], m.line_back
     assert_equal [0, 5], m.sector_tag
+    assert_equal [0, 1], m.sector_sky
   end
 
   def test_blockmap_lists_end_in_minus_one_and_shared_lists_stay_shared
@@ -141,8 +142,8 @@ class WadTest < Minitest::Test
   end
 
   def test_map_file_ends_with_the_sum_the_guest_computes
-    assert_equal 3689, Wad.checksum(map)
-    assert Wad.to_map(map, source: "t").end_with?("*CHECKSUM* P01\n#{Wad.encode(3689)}\n")
+    assert_equal 3690, Wad.checksum(map)
+    assert Wad.to_map(map, source: "t").end_with?("*CHECKSUM* P01\n#{Wad.encode(3690)}\n")
   end
 
   def test_numbers_outside_eighteen_bits_are_refused
@@ -223,7 +224,7 @@ class WadTest < Minitest::Test
     m = map(things: THINGS)
     text = Wad.to_map(m, source: "t")
     assert_includes text, "*THING-TYPE* #{Wad.encode(3)}\n#{[3004, 9, 3002].map { Wad.encode(_1) }.join}\n"
-    assert_equal 3689 + [3004, 9, 3002, 32, 48, 90, 32, 48, 90, 45, 0, 270, 7, 2, 10].sum, Wad.checksum(m)
+    assert_equal 3690 + [3004, 9, 3002, 32, 48, 90, 32, 48, 90, 45, 0, 270, 7, 2, 10].sum, Wad.checksum(m)
   end
 
   def test_thing_outside_the_extent_is_refused
