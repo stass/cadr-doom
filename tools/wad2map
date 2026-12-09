@@ -1,0 +1,33 @@
+#!/usr/bin/env ruby
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+# frozen_string_literal: true
+
+# usage: wad2map [--notice COPYING] WAD MAP OUT.map
+#
+# Writes map MAP (E1M1, MAP01, ...) of WAD as a map file for
+# lisp/render.lisp. --notice embeds a licence text (Freedoom's COPYING)
+# as comments, so the converted data carries it.
+
+require "optparse"
+require_relative "wad"
+
+notice = nil
+OptionParser.new do |opts|
+  opts.banner = "usage: wad2map [--notice FILE] WAD MAP OUT.map"
+  opts.on("--notice FILE", "licence text to embed") { notice = File.read(_1, encoding: "UTF-8") }
+end.parse!
+abort "usage: wad2map [--notice FILE] WAD MAP OUT.map" unless ARGV.size == 3
+
+wad_path, name, out = ARGV
+begin
+  map = Wad.read_map(File.binread(wad_path), name.upcase)
+  File.write(out, Wad.to_map(map, source: File.basename(wad_path), notice: notice))
+rescue Wad::Error => e
+  abort "wad2map: #{wad_path}: #{e.message}"
+end
+coords = map.vertex_x.minmax + map.vertex_y.minmax
+warn "#{name}: #{map.vertex_x.size} vertexes, #{map.seg_v1.size} segs, " \
+     "#{map.ssector_first.size} subsectors, #{map.node_x.size} nodes, " \
+     "#{map.sector_floor.size} sectors; x #{coords[0]}..#{coords[1]}, y #{coords[2]}..#{coords[3]}; " \
+     "start #{map.player_start.join(' ')}; #{File.size(out)} bytes; checksum #{Wad.checksum(map)}"

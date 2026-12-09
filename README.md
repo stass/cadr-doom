@@ -19,9 +19,13 @@ and for the Freedoom levels' BSD-3-Clause licence).
 | `lisp/hello.lisp` | smoke test of the development loop |
 | `lisp/speed.lisp` | speed test: arithmetic, line drawing, clear and blit, a model frame |
 | `lisp/input.lisp` | input test: polling keys without blocking |
+| `lisp/render.lisp` | the wireframe renderer: loads a map file and draws a view |
+| `tools/wad2map`, `tools/wad.rb` | converts a map of a Doom WAD to the map file the guest loads |
+| `test/wad_test.rb` | the converter's tests (`ruby test/wad_test.rb`) |
 | `tools/run-on-lispm` | runs a Lisp file on the emulated machine, headless, and saves the screen |
 | `tools/events.mjs` | writes the key-event log `run-on-lispm` replays |
 | `docs/stage1.md` | what the speed and input tests found |
+| `docs/levels.md` | Freedoom, the converter, the renderer and what it costs |
 
 ## Running
 
@@ -87,3 +91,19 @@ dispatch the same in both (compiled, chosen before the loop), as
 `speed-run` does. A CADR ran about
 5.56 million microinstructions a second (180 ns nominal microcycle; see
 webcadr's `web/speed.ts`). `docs/stage1.md` has the numbers.
+
+## Drawing a level
+
+Fetch Freedoom and convert a map as `docs/levels.md` says (the WAD stays
+out of the repository), then:
+
+```sh
+M=/Volumes/Optaine/lispm/doom/maps
+tools/run-on-lispm -u $M/e1m1.map -o e1m1.png lisp/render.lisp \
+  '(progn (doom-load "OZ: //upload//e1m1.map") (doom-setup) (doom-show 0 0) (sys:%halt))'
+```
+
+`(doom-show FORWARD TURN)` draws the view from player 1's start moved
+FORWARD map units ahead and turned TURN degrees to the left, at the top
+left of the Listener, and writes what it drew to `download/view.text`.
+`(doom-frames N)` draws the start view N times, for measuring.
