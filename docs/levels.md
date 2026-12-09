@@ -88,8 +88,8 @@ why the map file is not Lisp.
 | --- | --- | --- |
 | `R_RenderBSPNode` (r_bsp.c) | `render-bsp-node` | as is: near child first, far child if its box may show |
 | `R_PointOnSide` (r_main.c) | `point-on-side` | as is, in map units |
-| `R_CheckBBox`, `checkcoord` (r_bsp.c) | `check-bbox`, `box-edge-visible` | same corners; columns by projection instead of view angles |
-| `R_Subsector` (r_bsp.c) | `render-subsector` | segs only (no planes, no sprites) |
+| `R_CheckBBox`, `checkcoord` (r_bsp.c) | `check-bbox` | same corners; columns by projection instead of view angles |
+| `R_Subsector` (r_bsp.c) | the subsector case of `render-bsp-node` | segs only (no planes, no sprites) |
 | `R_AddLine` (r_bsp.c) | `add-line` | same cases: solid wall, closed door, window, invisible line |
 | `R_ClipSolidWallSegment`, `R_ClipPassWallSegment` (r_bsp.c) | the same names | the `solidsegs` list as two arrays |
 | `R_StoreWallRange` (r_segs.c) | `store-wall-range` | edges instead of textured columns |
@@ -103,14 +103,18 @@ What differs:
   is translated to the viewer and rotated with sines scaled by 2^10 (a
   table of 4096 angles made at setup), all in map units; the converter
   keeps maps under 16384 units across so the rotation stays in fixnums.
-  The rest is generic arithmetic: a wall the near plane cuts beside the
-  viewer projects far off screen, and its interpolation can make a
-  bignum, correct but slower. Lines
-  are clipped to a near plane 4 units ahead and projected to columns
-  (`project-line`); a seg faces away when its ends project in the wrong
-  order. For a node's box, an end clipped by the near plane counts as
-  off its screen edge, and a box edge wholly inside the near plane counts
-  as visible unless clearly behind, so the box check errs towards drawing.
+  A seg that faces away is culled first, in map space, by the side of it
+  the viewer stands on (Doom culls it by its angle span). Lines are then
+  clipped in view space to a near plane 4 units ahead and to the two
+  edges of the 90 degree view (`project-line`), and only then projected
+  to columns, so every column is on screen and the clipping products
+  small: an end moves along its line by at most the line's length L, so
+  they stay under 2L^2, a fixnum for lines under about 2900 units (a
+  long box edge near the root can pass that: correct, slower). Rows can
+  still fall off screen and are clipped when drawn. For a node's box, an end clipped by the near plane counts
+  as off its screen edge, and a box edge wholly inside the near plane
+  counts as visible unless clearly behind, so the box check errs towards
+  drawing.
 * **Drawing.** A one-sided wall gets its top and bottom edges and, at
   the ends of its linedef, its vertical edges. A two-sided line gets an
   edge at each floor or ceiling height that changes across it: the near
@@ -121,8 +125,16 @@ What differs:
   clipped to the view's rows in Lisp.
 * **Not done.** No floor and ceiling clipping (Doom's `floorclip` and
   `ceilingclip`): edges behind a window are drawn over its upper and
-  lower walls. No floors, ceilings, sprites, lighting or textures (a line
-  whose sectors differ only in those is not drawn).
+  lower walls. Doom clips column by column as it fills them; here an
+  edge is one `%draw-line`, and clipping it against per-column limits
+  means stepping along it in Lisp, column by column. An estimate, not a
+  measurement: a compiled step costs of the order of 100
+  microinstructions, and the start view's 324 edges run tens to hundreds
+  of columns each, so that adds one to a few million a frame, as much as
+  the whole frame costs now. Sampling only some columns
+  costs less but cuts edges in the wrong places. So it is left out
+  until a cheaper form turns up. No floors, ceilings, sprites, lighting
+  or textures (a line whose sectors differ only in those is not drawn).
 * **Aspect.** The view is 512 by 320 (Doom's 320 by 200 times 1.6), with
   Doom's 90 degree field of view; heights are scaled by 1.2 more, as
   Doom's pixels were 1.2 times taller than wide on a 4:3 monitor.
@@ -141,12 +153,38 @@ From player 1's start in E1M1 (`(doom-show FORWARD TURN)`), in
 
 ### Cost of a frame
 
-The start view, `(doom-frames 10)` against `(doom-frames 00)` (same
-keys typed), per frame: 3 320 000 microinstructions and 126 000
-macroinstructions. That includes clearing the buffer and blitting it
-(228 000, `docs/stage1.md`) and 280 lines. At 5.56 million
-microinstructions a second that is 1.7 frames a second on a CADR and 17
-at ten times a CADR. By stage 1's line costs (about 375
-plus 18.6 a pixel) the 280 lines are roughly 0.6 million, so about 2.5
-million is the walk: node sides, box checks, projecting and clipping
-segs. That split is an estimate, not a measurement.
+The start view, `(doom-frames 10)` against `(doom-frames 00)` (same keys
+typed), per frame, measured as `README.md` says. Each step keeps the
+ones before it; every step draws the same 280 lines, pixel for pixel.
+
+| Step | Microinstructions | Saved |
+| --- | --- | --- |
+| stage 2a's renderer | 3 324 000 | |
+| a wall's rows found once per column range (`range-rows`), not twice per edge with three divides each (`column-y`) | 2 875 000 | 449 000 |
+| segs facing away culled in map space before rotating; lines clipped to the view's edges before projecting | 2 702 000 | 172 000 |
+| each vertex rotated once a frame (a cache; dropped again, it gained nothing once back faces are culled first) | 2 707 000 | -5 000 |
+| `point-on-side` a macro | 2 701 000 | 6 000 |
+| the walk stops when the screen is full; the subsector loop inside `render-bsp-node` | 2 715 000 | -14 000 |
+| `project-line`'s common case (a line wholly in view) without clipping; `draw-clipped-line` swaps ends instead of calling itself | 2 623 000 | 92 000 |
+| macros for `find-post` and `project-line`'s common case; the box check in one function; one shift per rotated coordinate; two-sided lines with nothing to draw culled before projecting | 2 474 000 | 149 000 |
+| shifts for the box check's small products; lines wholly inside the rows drawn without a call | 2 418 000 | 56 000 |
+| box mode: a near-cut end kept out of the off-screen test (a review fix; no change on this view) | 2 414 000 | 4 000 |
+
+So the frame went from 3.32 to 2.41 million microinstructions: 2.3
+frames a second on a CADR, 23 at ten times a CADR. The view does not
+always fill the screen, so the early stop gains nothing on the start
+view; it pays when a wall fills the view.
+
+Where it goes, from the same kind of runs with parts of the frame
+removed (stage 2a's renderer; the shares are similar now): clearing and
+showing the buffer 0.26 million, the 280 lines about 0.3 million, the
+rest is the walk. Counting calls on the start view: 203 nodes, 116 box
+checks, 280 segs offered to `add-line`, of which 122 face away, 158 are
+projected and 113 reach the solid-wall lists; 102 wall ranges, 324 edges.
+The cost is spread over that work rather than held in one place: a
+CADR pays roughly 20 to 30 microinstructions a macroinstruction here,
+and each step of the walk is tens of macroinstructions of array
+references, multiplies, divides and calls. Getting under 2 million
+would take fewer steps, not cheaper ones: for instance a coarser walk
+that skips subsectors whose segs all face away, or precomputed per-seg
+data that saves the vertex lookups.

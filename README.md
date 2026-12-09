@@ -20,10 +20,13 @@ and for the Freedoom levels' BSD-3-Clause licence).
 | `lisp/speed.lisp` | speed test: arithmetic, line drawing, clear and blit, a model frame |
 | `lisp/input.lisp` | input test: polling keys without blocking |
 | `lisp/render.lisp` | the wireframe renderer: loads a map file and draws a view |
+| `lisp/play.lisp` | walking through the map: `(doom-play)` |
+| `lisp/doom.lisp` | the entry file: loads the renderer, the player and E1M1, and starts play |
 | `tools/wad2map`, `tools/wad.rb` | converts a map of a Doom WAD to the map file the guest loads |
 | `test/wad_test.rb` | the converter's tests (`ruby test/wad_test.rb`) |
 | `tools/run-on-lispm` | runs a Lisp file on the emulated machine, headless, and saves the screen |
 | `tools/events.mjs` | writes the key-event log `run-on-lispm` replays |
+| `tools/check-play` | walks through E1M1 headless and saves the view at three points |
 | `docs/stage1.md` | what the speed and input tests found |
 | `docs/levels.md` | Freedoom, the converter, the renderer and what it costs |
 
@@ -107,3 +110,40 @@ tools/run-on-lispm -u $M/e1m1.map -o e1m1.png lisp/render.lisp \
 FORWARD map units ahead and turned TURN degrees to the left, at the top
 left of the Listener, and writes what it drew to `download/view.text`.
 `(doom-frames N)` draws the start view N times, for measuring.
+
+## Playing
+
+`lisp/doom.lisp` is the whole game in one form: it loads the renderer
+(`lisp/render.lisp`), the player (`lisp/play.lisp`) and the map
+`e1m1.map` from `OZ: /upload/` and starts walking from player 1's start.
+
+| Key | |
+| --- | --- |
+| W, S | forward, back |
+| A, D | turn left, right |
+| `,` `.` | step left, right |
+| Space or Q | quit: the Listener comes back, cleared |
+
+There is no collision yet: the player walks through walls but not out of
+the map's bounding box. The eye follows the floor underfoot (its height
+plus 41), easing onto a new height over a few frames. The steps are per
+frame (16 map units forward, 12 sideways, about 5.6 degrees a turn), set
+for about 20 frames a second, which is ten times a CADR; on a slower
+setting the game is slower, not jerkier.
+
+On the webcadr page (it starts at the Listener, logged in):
+
+1. Make `e1m1.map` as `docs/levels.md` says (Freedoom is not in this
+   repository).
+2. Upload `lisp/render.lisp`, `lisp/play.lisp`, `lisp/doom.lisp` and
+   `e1m1.map` with the page's Upload command; uploaded files appear on
+   the file server under `OZ: /upload/` (webcadr's
+   `docs/things-to-try.md`, item 27).
+3. Type `(load "OZ: //upload//doom.lisp")` and press Return. Loading the
+   map and compiling the code takes about 18 million macroinstructions,
+   so it takes a while; then the view appears at the top left.
+
+Headless, `tools/check-play MAP/e1m1.map` runs the same file under
+`run-on-lispm` with a key script (hold W, turn left with A, hold W
+again) and saves the view at each point to `$DOOM_SCRATCH/shots/`, with
+where the walk stood (`play.text`: frames, position, eye height, angle).

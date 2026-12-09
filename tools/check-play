@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# Walks through E1M1 with lisp/doom.lisp and saves the view at three
+# points: after holding W, after turning left with A, and after holding
+# W again. Each point is its own run of the same key script cut short,
+# as a run saves only its last screen; the emulator is deterministic, so
+# the runs agree up to where they stop. A second run for each point then
+# quits with Q (giving the Listener back) and writes play.text: frames
+# drawn and where the walk stood, eye height included.
+#
+# usage: tools/check-play MAP.map
+# Screens go to $DOOM_SCRATCH/shots/play-N.png (default
+# /Volumes/Optaine/lispm/doom/shots).
+
+set -eu
+
+[ $# -eq 1 ] && [ -f "$1" ] || { echo "usage: tools/check-play MAP.map" >&2; exit 2; }
+map=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+case $(basename "$map") in
+  e1m1.map) ;;
+  *) echo "check-play: lisp/doom.lisp loads e1m1.map; name the map file so" >&2; exit 2 ;;
+esac
+cd "$(dirname "$0")/.."
+SCRATCH=${DOOM_SCRATCH:-/Volumes/Optaine/lispm/doom}
+shots=$SCRATCH/shots
+mkdir -p "$shots"
+out=$(mktemp -d "$SCRATCH/check-play.XXXXXX")
+
+# The load takes about 18 million boundaries and a frame about 100 000,
+# but a frame looking along the hall costs more than one facing a wall.
+# W is held for about 40 frames (640 map units: through the hall and
+# onto its raised floor), A for about 90 degrees, W again for about 25
+# frames.
+point1="-k @hold=W,4000000"
+point2="$point1 -k @hold=A,750000"
+point3="$point2 -k @hold=W,2500000"
+quit="-k @hold=Q,300000 -k (progn(doom-play-report)(sys:%halt)) -k @hold=Return,20000"
+walk() {
+  # $1: the directives after loading, word-split on purpose.
+  # shellcheck disable=SC2086
+  tools/run-on-lispm -u lisp/render.lisp -u lisp/play.lisp -u "$map" \
+    -k @wait=22000000 $1 -b "$2" -o "$3" lisp/doom.lisp
+}
+set -f
+pids=
+for i in 1 2 3; do
+  eval "keys=\$point$i"
+  walk "$keys" 50000 "$shots/play-$i.png" > "$out/$i" 2>&1 &
+  pids="$pids $!"
+  walk "$keys $quit" 20000000 "$shots/play-$i-quit.png" > "$out/$i-quit" 2>&1 &
+  pids="$pids $!"
+done
+failed=0
+for pid in $pids; do wait "$pid" || failed=1; done
+[ $failed -eq 0 ] || { echo "check-play: a run failed; see $out" >&2; exit 1; }
+for i in 1 2 3; do
+  report=$(tail -1 "$out/$i-quit")/download/play.text
+  [ -f "$report" ] || { echo "check-play: point $i did not quit; see $out" >&2; exit 1; }
+  echo "point $i: $(cat "$report")"
+done
+echo "screens: $shots/play-1.png .. play-3.png, play-3-quit.png after Q; logs: $out"

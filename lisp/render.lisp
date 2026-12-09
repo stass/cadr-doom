@@ -14,13 +14,15 @@
 ;;; Here a point is translated to the viewer (map units, under 2^14 apart:
 ;;; tools/wad2map checks the map's extent) and rotated with sines scaled
 ;;; by 2^10, so the rotation stays in fixnums. Lines are clipped to a near
-;;; plane in view space and projected to screen columns, which take the
-;;; place of Doom's view angles. The arithmetic is generic: a wall cut by
-;;; the near plane beside the viewer projects far off screen, and its
-;;; products can become bignums, correct but slower.
+;;; plane and to the edges of the view in view space and projected to
+;;; screen columns, which take the place of Doom's view angles.
+;;;
+;;; Every function call costs a CADR a good many microinstructions, so
+;;; the small steps of the walk (POINT-ON-SIDE, FIND-POST, PROJECT-LINE's
+;;; common case, a wall's rows) are macros.
 ;;;
 ;;; The map comes from a file written by tools/wad2map: (doom-load file),
-;;; then (doom-setup) and (doom-show).
+;;; then (doom-setup) and (doom-show); lisp/play.lisp moves through it.
 
 (defmacro defcompiled (name args &body body)
   "Define NAME and compile it at load time."
@@ -73,45 +75,80 @@
 (defvar *view-angle* 0) (defvar *view-cos* 1024) (defvar *view-sin* 0)
 
 ;;; View space: depth ahead of the viewer and distance to its right, in
-;;; map units, of a point (DX,DY) from the viewer.
+;;; map units, of a point (DX,DY) from the viewer. Each sum is at most the
+;;; distance times 2^10, a fixnum for points under 2^14 apart (farther,
+;;; possible on a map near the converter's limit, it is a bignum: correct,
+;;; slower).
 (defmacro view-depth (dx dy)
-  `(+ (ash (* ,dx *view-cos*) -10) (ash (* ,dy *view-sin*) -10)))
+  `(ash (+ (* ,dx *view-cos*) (* ,dy *view-sin*)) -10))
 (defmacro view-right (dx dy)
-  `(- (ash (* ,dx *view-sin*) -10) (ash (* ,dy *view-cos*) -10)))
+  `(ash (- (* ,dx *view-sin*) (* ,dy *view-cos*)) -10))
 
 ;;; PROJECT-LINE's results: the screen columns of the two ends, their
-;;; depths after clipping to the near plane, and whether each end was
-;;; clipped. ADD-LINE projects a seg and STORE-WALL-RANGE draws from these,
-;;; so nothing may project another line in between.
+;;; depths after clipping to the view, and whether each end was clipped.
+;;; ADD-LINE projects a seg and STORE-WALL-RANGE draws from these, so
+;;; nothing may project another line in between.
 (defvar *sx1* 0) (defvar *sx2* 0) (defvar *tz1* 0) (defvar *tz2* 0)
 (defvar *clipped1* nil) (defvar *clipped2* nil)
 
-(defcompiled project-line (x1 y1 x2 y2 box)
-  "Project the map line (X1,Y1)-(X2,Y2). Return NIL when all of it is
-behind the near plane, leaving its two depths in *TZ1* and *TZ2*.
-Otherwise clip it to the near plane, set *SX1* *SX2* *TZ1* *TZ2* and
-return T. The line faces the viewer when *SX1* < *SX2*. With BOX true an
-end that was clipped projects past the screen edge on its side, so the
-columns cover all the line could hide (R_CheckBBox's conservative view)."
-  (let* ((dx1 (- x1 *view-x*)) (dy1 (- y1 *view-y*))
-         (dx2 (- x2 *view-x*)) (dy2 (- y2 *view-y*))
-         (z1 (view-depth dx1 dy1)) (z2 (view-depth dx2 dy2))
-         (near *near*))
-    (setq *tz1* z1 *tz2* z2)
-    (if (and (< z1 near) (< z2 near))
-        nil
-        (let ((r1 (view-right dx1 dy1)) (r2 (view-right dx2 dy2))
-              (clipped1 (< z1 near)) (clipped2 (< z2 near)))
-          (cond (clipped1
-                 (setq r1 (+ r1 (truncate (* (- r2 r1) (- near z1)) (- z2 z1))) z1 near))
-                (clipped2
-                 (setq r2 (+ r2 (truncate (* (- r1 r2) (- near z2)) (- z1 z2))) z2 near)))
-          (setq *sx1* (if (and box clipped1) -1
-                          (+ *center-x* (truncate (* r1 *focal-x*) z1)))
-                *sx2* (if (and box clipped2) (1+ *view-width*)
-                          (+ *center-x* (truncate (* r2 *focal-x*) z2)))
-                *tz1* z1 *tz2* z2 *clipped1* clipped1 *clipped2* clipped2)
-          t))))
+;;; The field of view is 90 degrees (*FOCAL-X* = *CENTER-X*), so a point
+;;; is in view when its distance to the right R is between -Z and Z.
+;;; Clipping a line to those edges before projecting keeps every column
+;;; on screen and the clipping products small: an end moves along the
+;;; line by at most its length L, so they stay under 2L^2. (Rows can
+;;; still fall off screen; DRAW-CLIPPED-LINE clips them.)
+(defmacro project-line (z1 r1 z2 r2 box)
+  "Clip the view-space line (Z1,R1)-(Z2,R2), depth and distance to the
+right, to the near plane and the edges of the view. Return NIL when none
+of it is in view; otherwise set *SX1* *SX2* *TZ1* *TZ2* *CLIPPED1*
+*CLIPPED2* and return T. The line faces the viewer when *SX1* < *SX2*.
+With BOX true an end the near plane cut projects past the screen edge on
+its side, so the columns cover all the line could hide (R_CheckBBox's
+conservative view). The common case, a line wholly in view, is open
+coded; PROJECT-CLIPPED does the rest."
+  `(let ((z1 ,z1) (r1 ,r1) (z2 ,z2) (r2 ,r2))
+     (if (and (>= z1 *near*) (>= z2 *near*)
+              (<= r1 z1) (>= r1 (- z1)) (<= r2 z2) (>= r2 (- z2)))
+         (progn
+           (setq *sx1* (+ *center-x* (truncate (* r1 *focal-x*) z1))
+                 *sx2* (+ *center-x* (truncate (* r2 *focal-x*) z2))
+                 *tz1* z1 *tz2* z2 *clipped1* nil *clipped2* nil)
+           t)
+         (project-clipped z1 r1 z2 r2 ,box))))
+
+(defcompiled project-clipped (z1 r1 z2 r2 box)
+  "PROJECT-LINE for a line not wholly in view."
+  (let* ((near *near*) (cut1 (< z1 near)) (cut2 (< z2 near)))
+    (cond ((and cut1 cut2))  ; wholly behind: culled below
+          (cut1 (setq r1 (+ r1 (truncate (* (- r2 r1) (- near z1)) (- z2 z1))) z1 near))
+          (cut2 (setq r2 (+ r2 (truncate (* (- r1 r2) (- near z2)) (- z1 z2))) z2 near)))
+    ;; L and G: how far each end is inside the left and right edges.
+    (let ((l1 (+ z1 r1)) (l2 (+ z2 r2)) (g1 (- z1 r1)) (g2 (- z2 r2))
+          (side1 nil) (side2 nil) (cz1 z1) (cz2 z2))
+      ;; Wholly behind the near plane, or wholly outside one edge. In box
+      ;; mode an end the near plane cut stands off the screen edge on its
+      ;; own side (column -1 or past the right edge), not where the cut
+      ;; put it, so it cannot share an edge with the other end there.
+      (if (or (and cut1 cut2)
+              (and (minusp l1) (minusp l2) (not (and box cut2)))
+              (and (minusp g1) (minusp g2) (not (and box cut1))))
+          nil
+          (progn
+            ;; An end outside an edge moves along the line onto it. Box
+            ;; mode needs only the columns, so it keeps the depth.
+            (setq *sx1* (cond ((and box cut1) -1)
+                              ((minusp l1) (setq side1 t cz1 (if box z1 (+ z1 (truncate (* (- z2 z1) l1) (- l1 l2))))) 0)
+                              ((minusp g1) (setq side1 t cz1 (if box z1 (+ z1 (truncate (* (- z2 z1) g1) (- g1 g2)))))
+                               *view-width*)
+                              (t (+ *center-x* (truncate (* r1 *focal-x*) z1))))
+                  *sx2* (cond ((and box cut2) (1+ *view-width*))
+                              ((minusp l2) (setq side2 t cz2 (if box z2 (+ z2 (truncate (* (- z1 z2) l2) (- l2 l1))))) 0)
+                              ((minusp g2) (setq side2 t cz2 (if box z2 (+ z2 (truncate (* (- z1 z2) g2) (- g2 g1)))))
+                               *view-width*)
+                              (t (+ *center-x* (truncate (* r2 *focal-x*) z2))))
+                  *tz1* cz1 *tz2* cz2
+                  *clipped1* (or cut1 side1) *clipped2* (or cut2 side2))
+            t)))))
 
 ;;; The solid walls drawn so far, as Doom's solidsegs: closed column
 ;;; ranges in increasing order, with sentinels beyond both screen edges.
@@ -126,10 +163,14 @@ columns cover all the line could hide (R_CheckBBox's conservative view)."
   (aset *view-width* *solid-first* 1) (aset 100000 *solid-last* 1)
   (setq *solid-end* 2))
 
-(defcompiled find-post (column)
+(defmacro find-post (column)
   "The first solid range that ends at or after COLUMN."
-  (let ((last *solid-last*) (i 0))
-    (do () ((>= (aref last i) column) i) (setq i (1+ i)))))
+  `(let ((last *solid-last*) (column ,column) (i 0))
+     (do () ((>= (aref last i) column) i) (setq i (1+ i)))))
+
+(defmacro screen-full ()
+  "True when the solid walls cover every column: nothing more can show."
+  `(>= (aref *solid-last* 0) (1- *view-width*)))
 
 (defcompiled insert-post (at first last)
   (let ((sf *solid-first*) (sl *solid-last*))
@@ -200,32 +241,38 @@ covered; a window does not hide what is behind it."
 
 (defcompiled draw-clipped-line (x0 y0 x1 y1)
   "Draw (X0,Y0)-(X1,Y1), whose columns are on the view, clipped to its rows."
-  (if (> y0 y1)
-      (draw-clipped-line x1 y1 x0 y0)
-      (let ((ymax (1- *view-height*)))
-        (unless (or (< y1 0) (> y0 ymax))
-          (when (< y0 0)
-            (setq x0 (+ x0 (truncate (* (- x1 x0) (- y0)) (- y1 y0))) y0 0))
-          (when (> y1 ymax)
-            (setq x1 (+ x1 (truncate (* (- x0 x1) (- y1 ymax)) (- y1 y0))) y1 ymax))
-          (setq *lines-drawn* (1+ *lines-drawn*))
-          (sys:%draw-line x0 y0 x1 y1 tv:alu-ior t *buffer*)))))
+  (if (> y0 y1)  ; make (X0,Y0) the upper end
+      (let ((x x0) (y y0)) (setq x0 x1 y0 y1 x1 x y1 y)))
+  (let ((ymax (1- *view-height*)))
+    (unless (or (< y1 0) (> y0 ymax))
+      (when (< y0 0)
+        (setq x0 (+ x0 (truncate (* (- x1 x0) (- y0)) (- y1 y0))) y0 0))
+      (when (> y1 ymax)
+        (setq x1 (+ x1 (truncate (* (- x0 x1) (- y1 ymax)) (- y1 y0))) y1 ymax))
+      (setq *lines-drawn* (1+ *lines-drawn*))
+      (sys:%draw-line x0 y0 x1 y1 tv:alu-ior t *buffer*))))
 
-(defcompiled column-y (height x)
-  "The screen row of HEIGHT on the current seg's line at column X. The
-line projects to a straight line, so the row is linear in the column."
-  (let* ((dz (- height *view-z*))
-         (y1 (- *center-y* (truncate (* dz *focal-y*) *tz1*)))
-         (y2 (- *center-y* (truncate (* dz *focal-y*) *tz2*))))
-    (+ y1 (truncate (* (- y2 y1) (- x *sx1*)) (- *sx2* *sx1*)))))
+(defmacro draw-line (x0 y0 x1 y1)
+  "DRAW-CLIPPED-LINE, with the common case of a line wholly inside the
+view's rows open coded."
+  `(let ((x0 ,x0) (y0 ,y0) (x1 ,x1) (y1 ,y1) (ymax (1- *view-height*)))
+     (if (and (>= y0 0) (<= y0 ymax) (>= y1 0) (<= y1 ymax))
+         (progn (setq *lines-drawn* (1+ *lines-drawn*))
+                (sys:%draw-line x0 y0 x1 y1 tv:alu-ior t *buffer*))
+         (draw-clipped-line x0 y0 x1 y1))))
 
-(defcompiled draw-edge (height xa xb)
-  "The horizontal edge at HEIGHT along the current seg, columns XA to XB."
-  (draw-clipped-line xa (column-y height xa) xb (column-y height xb)))
-
-(defcompiled draw-post (top bottom x)
-  "The vertical edge from TOP down to BOTTOM at column X."
-  (draw-clipped-line x (column-y top x) x (column-y bottom x)))
+;;; A projected wall edge is straight, so its row is linear in the column.
+;;; STORE-WALL-RANGE finds each height's rows at the two ends of the
+;;; column range it draws, once, and draws edges and posts between them.
+(defmacro range-rows (ya yb height)
+  "Set YA and YB to the rows of HEIGHT on the current seg at columns FIRST
+and XB. Uses STORE-WALL-RANGE's locals FIRST, XB, VZ, SX1, SX2, SPAN, TZ1
+and TZ2."
+  `(let* ((dz (* (- ,height vz) *focal-y*))
+          (y1 (- *center-y* (truncate dz tz1)))
+          (y2 (- *center-y* (truncate dz tz2))))
+     (setq ,ya (if (= first sx1) y1 (+ y1 (truncate (* (- y2 y1) (- first sx1)) span)))
+           ,yb (if (= xb sx2) y2 (+ y1 (truncate (* (- y2 y1) (- xb sx1)) span))))))
 
 (defcompiled store-wall-range (first last)
   "Draw the current seg over columns FIRST to LAST. A one-sided wall gets
@@ -236,67 +283,84 @@ its linedef when those columns are in the range."
          (front (aref *seg-front* seg)) (back (aref *seg-back* seg))
          (fc (aref *sector-ceiling* front)) (ff (aref *sector-floor* front))
          (ends (aref *seg-ends* seg))
+         (sx1 *sx1*) (sx2 *sx2*) (span (- sx2 sx1)) (tz1 *tz1*) (tz2 *tz2*)
+         (vz *view-z*)
          (xb (min (1+ last) (1- *view-width*)))
-         (left (and (= first *sx1*) (not *clipped1*) (not (zerop (logand ends 1)))))
-         (right (and (= (1+ last) *sx2*) (< *sx2* *view-width*) (not *clipped2*)
-                     (not (zerop (logand ends 2))))))
+         (left (and (= first sx1) (not *clipped1*) (not (zerop (logand ends 1)))))
+         (right (and (= (1+ last) sx2) (< sx2 *view-width*) (not *clipped2*)
+                     (not (zerop (logand ends 2)))))
+         ;; Rows at FIRST and XB of the front ceiling, front floor, back
+         ;; ceiling and back floor.
+         (fca 0) (fcb 0) (ffa 0) (ffb 0) (bca 0) (bcb 0) (bfa 0) (bfb 0))
     (if (minusp back)
-        (progn (draw-edge fc first xb) (draw-edge ff first xb)
-               (when left (draw-post fc ff first))
-               (when right (draw-post fc ff xb)))
+        (progn (range-rows fca fcb fc) (range-rows ffa ffb ff)
+               (draw-line first fca xb fcb)
+               (draw-line first ffa xb ffb)
+               (when left (draw-line first fca first ffa))
+               (when right (draw-line xb fcb xb ffb)))
         (let ((bc (aref *sector-ceiling* back)) (bf (aref *sector-floor* back)))
           ;; The upper wall, where the far ceiling is lower.
-          (unless (= fc bc) (draw-edge fc first xb))
+          (unless (= fc bc)
+            (range-rows fca fcb fc)
+            (draw-line first fca xb fcb))
           (when (< bc fc)
-            (draw-edge bc first xb)
-            (when left (draw-post fc bc first))
-            (when right (draw-post fc bc xb)))
+            (range-rows bca bcb bc)
+            (draw-line first bca xb bcb)
+            (when left (draw-line first fca first bca))
+            (when right (draw-line xb fcb xb bcb)))
           ;; The lower wall, where the far floor is higher.
-          (unless (= ff bf) (draw-edge ff first xb))
+          (unless (= ff bf)
+            (range-rows ffa ffb ff)
+            (draw-line first ffa xb ffb))
           (when (> bf ff)
-            (draw-edge bf first xb)
-            (when left (draw-post bf ff first))
-            (when right (draw-post bf ff xb)))))))
+            (range-rows bfa bfb bf)
+            (draw-line first bfa xb bfb)
+            (when left (draw-line first bfa first ffa))
+            (when right (draw-line xb bfb xb ffb)))))))
 
 (defcompiled add-line (seg)
-  "R_AddLine: project SEG, cull it when it faces away or misses the view,
-and clip it against the solid walls drawn so far."
-  (let ((v1 (aref *seg-v1* seg)) (v2 (aref *seg-v2* seg)))
-    (when (project-line (aref *vertex-x* v1) (aref *vertex-y* v1)
-                        (aref *vertex-x* v2) (aref *vertex-y* v2) nil)
-      (let ((x1 (max *sx1* 0)) (x2 (min *sx2* *view-width*))
-            (back (aref *seg-back* seg)))
-        (when (< x1 x2)
-          (setq *seg* seg)
-          (if (minusp back)
-              (clip-solid-wall-segment x1 (1- x2))
-              (let* ((front (aref *seg-front* seg))
-                     (fc (aref *sector-ceiling* front)) (ff (aref *sector-floor* front))
-                     (bc (aref *sector-ceiling* back)) (bf (aref *sector-floor* back)))
-                (cond ((or (<= bc ff) (>= bf fc))  ; a closed door
-                       (clip-solid-wall-segment x1 (1- x2)))
-                      ((not (and (= bc fc) (= bf ff)))  ; a window
-                       (clip-pass-wall-segment x1 (1- x2)))))))))))
+  "R_AddLine: cull SEG when it faces away or shows nothing, project it,
+cull it when it misses the view, and clip it against the solid walls
+drawn so far."
+  (let* ((v1 (aref *seg-v1* seg)) (v2 (aref *seg-v2* seg))
+         (x1 (aref *vertex-x* v1)) (y1 (aref *vertex-y* v1))
+         (x2 (aref *vertex-x* v2)) (y2 (aref *vertex-y* v2))
+         (vx *view-x*) (vy *view-y*))
+    ;; A seg faces the viewer when the viewer is on its right (front)
+    ;; side, as in POINT-ON-SIDE.
+    (when (< (* (- x2 x1) (- vy y1)) (* (- y2 y1) (- vx x1)))
+      (let* ((back (aref *seg-back* seg))
+             (kind (if (minusp back)
+                      'solid
+                      (let* ((front (aref *seg-front* seg))
+                             (fc (aref *sector-ceiling* front)) (ff (aref *sector-floor* front))
+                             (bc (aref *sector-ceiling* back)) (bf (aref *sector-floor* back)))
+                        (cond ((or (<= bc ff) (>= bf fc)) 'solid)  ; a closed door
+                              ((and (= bc fc) (= bf ff)) nil)      ; nothing to draw
+                              (t 'window))))))
+        (when kind
+          (let ((dx1 (- x1 vx)) (dy1 (- y1 vy)) (dx2 (- x2 vx)) (dy2 (- y2 vy)))
+            (when (project-line (view-depth dx1 dy1) (view-right dx1 dy1)
+                                (view-depth dx2 dy2) (view-right dx2 dy2) nil)
+              (let ((x1 (max *sx1* 0)) (x2 (min *sx2* *view-width*)))
+                (when (< x1 x2)
+                  (setq *seg* seg)
+                  (if (eq kind 'solid)
+                      (clip-solid-wall-segment x1 (1- x2))
+                      (clip-pass-wall-segment x1 (1- x2))))))))))))
 
-(defcompiled render-subsector (ss)
-  "R_Subsector: add each seg of subsector SS."
-  (let ((first (aref *ssector-first* ss)))
-    (do ((seg first (1+ seg))
-         (end (+ first (aref *ssector-count* ss))))
-        ((>= seg end))
-      (add-line seg))))
-
-(defcompiled point-on-side (x y node)
+(defmacro point-on-side (x y node)
   "R_PointOnSide: 0 if (X,Y) is on the front (right) of NODE's partition
 line, 1 if on the back."
-  (let ((nx (aref *node-x* node)) (ny (aref *node-y* node))
-        (ndx (aref *node-dx* node)) (ndy (aref *node-dy* node)))
-    (cond ((zerop ndx) (if (<= x nx) (if (> ndy 0) 1 0) (if (< ndy 0) 1 0)))
-          ((zerop ndy) (if (<= y ny) (if (< ndx 0) 1 0) (if (> ndx 0) 1 0)))
-          ;; Products of map-unit values: rarely past a fixnum, and
-          ;; exact when they are.
-          ((< (* (- y ny) ndx) (* ndy (- x nx))) 0)
-          (t 1))))
+  `(let ((x ,x) (y ,y) (node ,node))
+     (let ((nx (aref *node-x* node)) (ny (aref *node-y* node))
+           (ndx (aref *node-dx* node)) (ndy (aref *node-dy* node)))
+       (cond ((zerop ndx) (if (<= x nx) (if (> ndy 0) 1 0) (if (< ndy 0) 1 0)))
+             ((zerop ndy) (if (<= y ny) (if (< ndx 0) 1 0) (if (> ndx 0) 1 0)))
+             ;; Products of map-unit values: rarely past a fixnum, and
+             ;; exact when they are.
+             ((< (* (- y ny) ndx) (* ndy (- x nx))) 0)
+             (t 1)))))
 
 ;;; R_CheckBBox's table: for the viewer's position against a box (left,
 ;;; inside or right by top, inside or bottom), the two corners that bound
@@ -307,24 +371,11 @@ line, 1 if on the back."
                2 0 2 1  0 0 0 0  3 1 3 0  0 0 0 0
                2 0 3 1  2 1 3 1  2 1 3 0  0 0 0 0)))
 
-(defcompiled box-edge-visible (x1 y1 x2 y2)
-  "Could anything behind the line (X1,Y1)-(X2,Y2) show between the solid
-walls drawn so far?"
-  (if (not (project-line x1 y1 x2 y2 t))
-      ;; Nearer than the near plane: visible unless clearly behind. A
-      ;; viewer on the edge line facing across it sees depths of 0 or,
-      ;; rounded down, -1 (Doom: span >= ANG180).
-      (or (> *tz1* -2) (> *tz2* -2))
-      (or (> *sx1* *sx2*)  ; the viewer is on the line (Doom: span >= ANG180)
-          (let ((a (max *sx1* 0)) (b (1- (min *sx2* *view-width*))))
-            (and (<= a b)
-                 (let ((post (find-post b)))
-                   (not (and (>= a (aref *solid-first* post))
-                             (<= b (aref *solid-last* post))))))))))
-
 (defcompiled check-bbox (node side)
-  "R_CheckBBox: could any of the box of NODE's child SIDE be visible?"
-  (let* ((bbox *node-bbox*) (box (+ (* node 8) (* side 4)))
+  "R_CheckBBox: could any of the box of NODE's child SIDE show between
+the solid walls drawn so far? The line between the two corners that
+bound the box as seen stands for the box."
+  (let* ((bbox *node-bbox*) (box (+ (ash node 3) (ash side 2)))
          (vx *view-x*) (vy *view-y*)
          (boxx (cond ((<= vx (aref bbox (+ box 2))) 0)
                      ((< vx (aref bbox (+ box 3))) 1)
@@ -332,23 +383,43 @@ walls drawn so far?"
          (boxy (cond ((>= vy (aref bbox box)) 0)
                      ((> vy (aref bbox (+ box 1))) 1)
                      (t 2)))
-         (k (* 4 (+ (* boxy 4) boxx)))
+         (k (ash (+ (ash boxy 2) boxx) 2))
          (cc *checkcoord*))
-    (or (= k 20)  ; the viewer is inside the box
-        (box-edge-visible (aref bbox (+ box (aref cc k)))
-                          (aref bbox (+ box (aref cc (+ k 1))))
-                          (aref bbox (+ box (aref cc (+ k 2))))
-                          (aref bbox (+ box (aref cc (+ k 3))))))))
+    (if (= k 20)  ; the viewer is inside the box
+        t
+        (let* ((dx1 (- (aref bbox (+ box (aref cc k))) vx))
+               (dy1 (- (aref bbox (+ box (aref cc (+ k 1)))) vy))
+               (dx2 (- (aref bbox (+ box (aref cc (+ k 2)))) vx))
+               (dy2 (- (aref bbox (+ box (aref cc (+ k 3)))) vy))
+               (z1 (view-depth dx1 dy1)) (z2 (view-depth dx2 dy2)))
+          (if (and (< z1 *near*) (< z2 *near*))
+              ;; Nearer than the near plane: visible unless clearly
+              ;; behind. A viewer on the line facing across it sees
+              ;; depths of 0 or, rounded down, -1 (Doom: span >= ANG180).
+              (or (> z1 -2) (> z2 -2))
+              (and (project-line z1 (view-right dx1 dy1) z2 (view-right dx2 dy2) t)
+                   (or (> *sx1* *sx2*)  ; the viewer is on the line (Doom: span >= ANG180)
+                       (let ((a (max *sx1* 0)) (b (1- (min *sx2* *view-width*))))
+                         (and (<= a b)
+                              (let ((post (find-post b)))
+                                (not (and (>= a (aref *solid-first* post))
+                                          (<= b (aref *solid-last* post))))))))))))))
 
 (defcompiled render-bsp-node (bspnum)
   "R_RenderBSPNode: draw the subtree BSPNUM front to back, skipping a
-back half whose box is hidden."
-  (if (minusp bspnum)
-      (render-subsector (- -1 bspnum))
-      (let ((side (point-on-side *view-x* *view-y* bspnum)))
-        (render-bsp-node (aref *node-child* (+ (* 2 bspnum) side)))
-        (when (check-bbox bspnum (- 1 side))
-          (render-bsp-node (aref *node-child* (+ (* 2 bspnum) (- 1 side))))))))
+back half whose box is hidden, and everything once the screen is full.
+A subsector's segs go to ADD-LINE in turn (R_Subsector)."
+  (cond ((screen-full))
+        ((minusp bspnum)
+         (let ((first (aref *ssector-first* (- -1 bspnum))))
+           (do ((seg first (1+ seg))
+                (end (+ first (aref *ssector-count* (- -1 bspnum)))))
+               ((>= seg end))
+             (add-line seg))))
+        (t (let ((side (point-on-side *view-x* *view-y* bspnum)))
+             (render-bsp-node (aref *node-child* (+ bspnum bspnum side)))
+             (when (check-bbox bspnum (- 1 side))
+               (render-bsp-node (aref *node-child* (+ bspnum bspnum (- 1 side)))))))))
 
 (defcompiled point-sector (x y)
   "R_PointInSubsector: the sector of the subsector holding (X,Y)."
@@ -361,6 +432,7 @@ left of the Listener."
   (let ((buffer *buffer*) (array *buffer-array*))
     (bitblt tv:alu-andca *view-width* *view-height* array 0 0 array 0 0)
     (clear-clip-segs)
+    (setq *lines-drawn* 0)
     (tv:prepare-sheet (buffer)
       (render-bsp-node *bsp-root*))
     (send terminal-io ':bitblt tv:alu-seta *view-width* *view-height* array 0 0 0 0)))
@@ -420,9 +492,9 @@ of the number plus 2^17, each bit group plus the code of 0."
         (do ((start 0 (+ start 64))) ((>= start count) table)
           (decode-line (send stream ':line-in) table start (min 64 (- count start))))))))
 
-(defun doom-load (file)
-  "Load the map FILE; report the macroinstructions it took and the sum
-of its numbers in OZ: //download//load.text."
+(defun doom-load (file &optional (report t))
+  "Load the map FILE. With REPORT true, write the macroinstructions it
+took and the sum of its numbers to OZ: //download//load.text."
   (let ((start (time:microsecond-time)))
     (setq *load-sum* 0)
     (with-open-file (s file)
@@ -445,8 +517,9 @@ of its numbers in OZ: //download//load.text."
     (setq *bsp-root* (aref *bsp-root* 0)
           *player-start* (listarray *player-start*))
     (let ((took (- (time:microsecond-time) start)))
-      (with-open-file (s "OZ: //download//load.text" ':direction ':output)
-        (format s "load ~A macroinstructions ~D checksum ~D~%" file took *load-sum*)))))
+      (when report
+        (with-open-file (s "OZ: //download//load.text" ':direction ':output)
+          (format s "load ~A macroinstructions ~D checksum ~D~%" file took *load-sum*))))))
 
 (defun doom-setup ()
   "Make the sine table and the view buffer; clear the Listener."
@@ -474,7 +547,6 @@ TURN degrees to the left."
 (defun doom-show (&optional (forward 0) (turn 0))
   "Draw one view (see DOOM-PLACE) and report it in OZ: //download//view.text."
   (doom-place forward turn)
-  (setq *lines-drawn* 0)
   (let ((start (time:microsecond-time)))
     (render-frame)
     (let ((took (- (time:microsecond-time) start)))

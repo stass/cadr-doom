@@ -1,0 +1,14 @@
+;;; -*- Mode:LISP; Package:USER; Base:10 -*-
+;;; SPDX-License-Identifier: GPL-2.0-only
+;;; Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+;;;
+;;; Wireframe Doom in one form: upload render.lisp, play.lisp, this file
+;;; and a map file e1m1.map (tools/wad2map), then
+;;;   (load "OZ: //upload//doom.lisp")
+;;; loads the renderer and the map and starts walking (see play.lisp for
+;;; the keys; Space or Q gives the Listener back).
+
+(load "OZ: //upload//render.lisp")
+(load "OZ: //upload//play.lisp")
+(doom-load "OZ: //upload//e1m1.map" nil)
+(doom-play)
