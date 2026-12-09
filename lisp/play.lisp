@@ -72,7 +72,7 @@ order (P_Ticker: players, then thinkers)."
     (render-view)
     (draw-overlay)
     (show-view)
-    (show-hud)
+    (show-status)
     (let ((forward (cond ((key-down #/w) *forward-move*) ((key-down #/s) (- *forward-move*)) (t 0)))
           (side (cond ((key-down #/.) *side-move*) ((key-down #/,) (- *side-move*)) (t 0)))
           (turning (cond ((key-down #/a) 1) ((key-down #/d) -1) (t 0)))
@@ -100,7 +100,7 @@ order (P_Ticker: players, then thinkers)."
 the player at the start with Doom's health and bullets."
   (world-setup)
   (things-setup)
-  (setq *hud-health* -1)
+  (setq *status-drawn* nil)
   (player-start *start-x* *start-y* *start-angle*)
   ;; G_PlayerReborn: a use key still down from the restart does not use.
   (setq *use-down* t))

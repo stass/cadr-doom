@@ -83,7 +83,7 @@ play() {
   # shellcheck disable=SC2086
   tools/run-on-lispm -u lisp/world.lisp -u lisp/things.lisp -u lisp/sprites.lisp -u lisp/play.lisp \
     -u "$map" -u "$sprites" \
-    -k @wait=67000000 $2 -b "$3" -o "$4" lisp/render.lisp "$form"
+    -k @wait=99000000 $2 -b "$3" -o "$4" lisp/render.lisp "$form"
 }
 set -f
 checks="walk wall closed open door fight hurt"

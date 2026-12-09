@@ -130,9 +130,14 @@ lower wall). Floors and ceilings stay black. Between two sectors open
 to the sky the ceilings count as one (Doom's sky hack), so no upper wall
 stands in the sky; the converter marks those sectors (`*sector-sky*`).
 
-The view is 384 by 240 view pixels, Doom's 320 by 200 scaled by 1.2,
-each pixel 2 by 2 screen pixels: 768 by 480, the screen's width. It is
-drawn into a buffer and copied to the play window, a black window over
+The view is Doom's 320 by 200 scaled by 1.2 and drawn 2 screen pixels
+a view pixel: 768 by 480, the screen's width. The walls are worked out
+in 256 columns of 3 screen pixels (rows stay 2 pixels high); a finer
+384 columns of 2 pixels look much the same but cost a third more column
+work (see "What drawing costs"). An edge is a line two screen pixels
+thick; a column's vertical edge is 3 wide. Sprites keep the finer grid:
+a thing is placed to the screen pixel and clipped by the columns it
+touches. The view is drawn into a buffer and copied to the play window, a black window over
 the whole screen that also takes the keys; Q puts it away and gives the
 screen and the keys back to the Listener.
 
@@ -161,8 +166,21 @@ drawn.
 
 The pistol (and for 7 tics after a shot its flash) is drawn last, at
 the bottom of the view where `R_DrawPSprite` puts it on Doom's view.
-Ammo, health and kills are written in white under the view when they
-change.
+Under the view is Doom's status bar (`st_stuff.c`) as outlines, from
+Freedoom's pictures (`STBAR`, the big red digits `STTNUM0` to `9` and
+`STTPRCNT`, the small yellow and grey digits `STYSNUM` and `STGNUM`, the
+arms panel `STARMS`, and the faces `STFST01` to `STFST41` and
+`STFDEAD0`), which `tools/wad2sprites` converts at the view's first size
+(1.2 across, 1.44 down: 384 by 46 view pixels, 768 by 92 on the
+screen) and adds to the sprite file. The fields stand where Doom puts
+them: AMMO, HEALTH, ARMS (the pistol owned, in yellow), the face,
+ARMOR, and the ammo table (bullets, shells, rockets, cells: current and
+most). The face follows health in Doom's five steps
+(`ST_calcPainOffset`), looking ahead; it does not look around, grin or
+wince. Only what changed is drawn again: a field's box is cleared to
+the bar's own outline and the field drawn over it, so a frame where
+nothing changes costs a few comparisons. The kills, and on death how to
+start again, are a text line under the bar.
 
 ### What differs from Doom
 
@@ -198,24 +216,46 @@ change.
 
 ### What drawing costs
 
-Microinstructions, measured as `README.md` says (`doom-view-frames`, 10
-frames against none, same keys typed):
+Microinstructions, measured as `README.md` says, 10 frames against
+none with the same keys typed. A whole frame of play, the start view
+with its things and the pistol (`doom-view-frames`, everything loaded):
 
-| | Microinstructions |
-| --- | --- |
-| a frame of the start view without things (the walk and the walls' edges) | 6 856 000 |
-| a frame of the start view with its things and the pistol | 7 129 000 |
+| | Microinstructions | At 10 times a CADR |
+| --- | --- | --- |
+| the column work of 384 columns as first written | 7 129 000 | 7.8 frames a second |
+| as below, 256 columns | 4 949 000 | 11.2 frames a second |
 
-Of a frame, the BSP walk, projection and clipping (as for the wireframe
-before it) take about 2.4 million; the rest is the column work of
-`store-wall-range`: about 1 700 column visits on the start view, each
-tens of macroinstructions of stepping, comparing and narrowing. Drawing
-is a small part: the start view draws about 230 lines and spans. At ten
-times a CADR a frame takes about 128 ms, 7.8 frames a second; at a
-CADR's speed 1.3 s. That misses the 15 frames a second aimed at: the
-walk alone allows about 18. Fewer columns would help only the column
-work (256 columns, 3 screen pixels each, would save roughly a third of
-it). `lisp/plot-speed.lisp` measured the drawing primitives: a 2 by 2
+That misses the 13 frames a second aimed at (4.3 million); at a CADR's
+speed a frame takes 0.9 s. The steps, on the start view without things
+(`render.lisp` alone, `(doom-frames-report 10)` against
+`(doom-frames-report 00)`); each step up to the 256 columns draws the
+same view pixel for pixel:
+
+| Step | Microinstructions | Saved |
+| --- | --- | --- |
+| 384 columns as first written | 6 462 000 | |
+| an edge's row kept biased so one shift gives the row and the new clip value; shallow edges (at most a row a column) without the steep edge's checks; a solid wall's columns left to solidsegs, which the sprites read, instead of closing them in the clip arrays | 5 561 000 | 901 000 |
+| one divide for a row where the product fits a fixnum (the same quotient); each seg's ends kept at load, not looked up through the vertex tables | 5 341 000 | 220 000 |
+| the column loop open coded for each kind of two-sided seg (ceiling edge or not, upper wall, floor edge or not, lower wall) | 5 100 000 | 241 000 |
+| 256 columns of 3 screen pixels | 4 399 000 | 701 000 |
+| loops for segs whose edges are all shallow without the steepness test; no test for a closed column (clip values only narrow) | 4 305 000 | 94 000 |
+| the vertical edges at a linedef's ends without consing a list | 4 293 000 | 12 000 |
+
+The walk alone (the same frames with `store-wall-range` doing nothing,
+384 columns) is 1 828 000, of which clearing and showing the buffer are
+about 0.26 million: the rest of the frame is the column work, about 1
+100 column visits at 256 columns, each some 60 macroinstructions of
+reading the clips, shifting the edges' rows, comparing and narrowing.
+The things add about 0.66 million (listing each thing in its subsector,
+projecting, copying the columns' clips, and two `bitblt`s a run of
+columns). What is left would take fewer steps rather than cheaper ones,
+for instance fewer column visits (Doom visits each column once per wall
+in front of it, about four times here).
+
+The 256 columns look much as 384 did: edges are still two screen
+pixels thick and stepped a row at a time; a vertical edge is three
+pixels wide, and a steep edge's steps are three pixels apart instead of
+two. `lisp/plot-speed.lisp` measured the drawing primitives: a 2 by 2
 `sys:%draw-rectangle` costs about 320 microinstructions and 9 more a
 screen row, a `bitblt` of the same 760, a short `sys:%draw-line` 400.
 

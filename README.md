@@ -25,7 +25,7 @@ and for the Freedoom levels' BSD-3-Clause licence).
 | `lisp/render.lisp` | the renderer: loads a map file and draws a view's edges on the play window |
 | `lisp/world.lisp` | collision, the player's movement and height, using lines, doors and lifts |
 | `lisp/things.lisp` | things: monsters and their AI, items, obstacles, the pistol, health and ammo |
-| `lisp/sprites.lisp` | loads the outline pictures; draws things clipped by the walls, the pistol and the status line |
+| `lisp/sprites.lisp` | loads the outline pictures; draws things clipped by the walls, the pistol and the status bar |
 | `lisp/play.lisp` | playing the map: keys, tics, `(doom-play)` |
 | `lisp/doom.lisp` | the entry file: loads the renderer, the world, the things, the player and E1M1, and starts play |
 | `tools/wad2map`, `tools/wad.rb` | converts a map of a Doom WAD to the map file the guest loads |
@@ -145,8 +145,9 @@ Doors open with E and close again after about four seconds; lifts work
 from their switch or by walking over their trigger line. Monsters wake
 when they see the player, chase and attack; the pistol fires with F
 (not Ctrl: the page does not promise Ctrl reaches the guest as a held
-key, and a letter is polled like the movement keys). The line under
-the view shows health, bullets and kills; walking over health and
+key, and a letter is polled like the movement keys). Doom's status
+bar under the view shows ammo, health, arms, the face and the ammo
+table, and a line under it the kills; walking over health and
 bullets picks them up. At 0 health the view sinks and E starts the
 level again. The player
 moves at Doom's walking speed, with its acceleration and friction: the
@@ -168,7 +169,7 @@ On the webcadr page (it starts at the Listener, logged in):
 3. Type `(load "OZ: //upload//doom.lisp")` and press Return. Loading the
    map, compiling the code and setting up play take about 39 million
    macroinstructions, so it takes a while; then the play window covers
-   the screen: the view, black with white edges, and the status line
+   the screen: the view, black with white edges, and the status bar
    under it.
 
 Headless, `tools/check-play MAP/e1m1.map` (with `e1m1.spr` beside it) plays seven key scripts under

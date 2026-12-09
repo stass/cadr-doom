@@ -47,6 +47,13 @@ module Sprites
   MONSTERS = [3004, 9, 3001, 3002, 58].freeze
   # The pistol and its flash (p_pspr.c's S_PISTOL and S_PISTOLFLASH).
   WEAPON = %w[PISGA0 PISFA0].freeze
+  # The status bar's pictures (st_stuff.c), in the order lisp/sprites.lisp
+  # names them: the bar, the big digits and percent sign, the small
+  # yellow and grey digits, the arms panel, the face at each pain level
+  # looking ahead, and dead. They are drawn at the view's first size.
+  STATUS_PICTURES = (%w[STBAR] + (0..9).map { "STTNUM#{_1}" } + %w[STTPRCNT] +
+                     (0..9).map { "STYSNUM#{_1}" } + (2..7).map { "STGNUM#{_1}" } + %w[STARMS] +
+                     (0..4).map { "STFST#{_1}1" } + %w[STFDEAD0]).freeze
 
   module_function
 
@@ -68,9 +75,24 @@ module Sprites
       sprite_figure: types.map { figure.fetch(TYPE_PICTURES[_1][0]) },
       sprite_dead: types.map { (dead = TYPE_PICTURES[_1][1]) ? figure.fetch(dead) : -1 },
       weapon_figures: WEAPON.map { figure.fetch(_1) },
-      **image_tables(images)
+      **image_tables(images),
+      **status_tables(bytes, lumps, shades)
     }
     encode(tables, source, notice)
+  end
+
+  # STATUS_PICTURES as image tables named ST_..., outlines only.
+  def status_tables(bytes, lumps, shades)
+    images = STATUS_PICTURES.map do |name|
+      outline(checked_size(scale(read_picture(bytes, find_lump(lumps, name), shades), SCALES.first), name))
+    end
+    words = images.map { |image| image.rows.flat_map { row_words(_1) } }
+    {
+      st_width: images.map(&:width), st_height: images.map(&:height),
+      st_left: images.map(&:left), st_top: images.map(&:top),
+      st_start: words.map(&:size).each_with_object([0]) { |n, starts| starts << (starts.last + n) }[0...-1],
+      st_bits: words.flatten
+    }
   end
 
   def find_lump(lumps, name)

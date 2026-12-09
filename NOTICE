@@ -19,7 +19,8 @@ files still carry the earlier DOOM Source Code License text, which the GPL
 release superseded. This program is therefore distributed under GPL
 version 2 only.
 
-The levels and the pictures of monsters, items and the pistol come from
+The levels and the pictures of monsters, items, the pistol and the
+status bar come from
 Freedoom (https://github.com/freedoom/freedoom), copyright the
 Contributors to the Freedoom project, used under its BSD-3-Clause
 licence. tools/wad2map and tools/wad2sprites convert them (the pictures

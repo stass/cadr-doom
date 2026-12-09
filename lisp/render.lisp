@@ -30,18 +30,23 @@
   "Define NAME and compile it at load time."
   `(progn (defun ,name ,args ,@body) (compile ',name)))
 
-;;; The view, in view pixels: Doom's 320x200 screen scaled by 1.2 to 384
-;;; columns, with its 90 degree field of view. Doom's pixels were 1.2
-;;; times taller than wide on a 4:3 monitor; the CADR's are square, so
-;;; heights scale by 1.2 more. Each view pixel is *PIXEL* by *PIXEL*
-;;; screen pixels: the view fills 768x480 of the screen.
-(defconst *view-width* 384)
-(defconst *view-height* 240)
-(defconst *center-x* 192)
+;;; The view: Doom's 320x200 screen scaled by 1.2 to 768x480 screen
+;;; pixels, with its 90 degree field of view, drawn in 256 columns of
+;;; *COLUMN-WIDTH* screen pixels and 240 rows of *PIXEL*. Doom's pixels
+;;; were 1.2 times taller than wide on a 4:3 monitor; the CADR's are
+;;; square, so heights scale by 1.2 more. Rows and sprites keep the
+;;; finer 384-column grid's size (a picture pixel 1.2 rows high and 2.4
+;;; screen pixels wide at the nearest size); only the walls' columns
+;;; are coarser, which takes a third of the column work away.
+(defconst *view-width* 256 "Columns.")
+(defconst *view-height* 240 "Rows.")
+(defconst *center-x* 128)
 (defconst *center-y* 120)
-(defconst *focal-x* 192)
+(defconst *focal-x* 128)
 (defconst *focal-y* 230)
-(defconst *pixel* 2 "Screen pixels to a view pixel, each way; the drawing code's shifts by 1 assume 2.")
+(defconst *column-width* 3 "Screen pixels across a column.")
+(defconst *pixel* 2 "Screen pixels down a row, and each way a picture's view pixel; shifts by 1 assume 2.")
+(defconst *screen-width* (* *view-width* *column-width*) "The view's width on the screen.")
 (defconst *near* 4 "Lines nearer than this (map units) in depth are clipped.")
 (defconst *eye-height* 41 "VIEWHEIGHT: the eye above the floor.")
 
@@ -51,6 +56,7 @@
 (defvar *vertex-x*) (defvar *vertex-y*)
 (defvar *seg-v1*) (defvar *seg-v2*) (defvar *seg-front*) (defvar *seg-back*)
 (defvar *seg-ends*)
+(defvar *seg-x1*) (defvar *seg-y1*) (defvar *seg-x2*) (defvar *seg-y2*) ; each seg's ends, made at load
 (defvar *ssector-first*) (defvar *ssector-count*)
 (defvar *node-x*) (defvar *node-y*) (defvar *node-dx*) (defvar *node-dy*)
 (defvar *node-bbox*) (defvar *node-child*)
@@ -64,6 +70,7 @@
 ;;; The frame being drawn.
 (defvar *frame-number* 0)
 (defvar *sprites* nil "True once lisp/sprites.lisp has loaded pictures: the walk notes things.")
+(defvar *ss-things-frame* nil "Per subsector, the frame its things were listed for (lisp/sprites.lisp).")
 
 ;;; Angles run 4096 to a turn, counterclockwise from east like Doom's.
 ;;; (aref *sine* a) is the sine scaled by 1024; the table runs a quarter
@@ -253,8 +260,9 @@ covered; a window does not hide what is behind it."
 ;;; and floorclip) bound the rows still open: those no nearer wall, floor
 ;;; or ceiling covers. A wall plots its edges only inside its columns'
 ;;; open rows and then narrows them as R_RenderSegLoop (r_segs.c) does,
-;;; so nothing drawn after it can show through it. A solid wall closes
-;;; its columns; solidsegs (above) then keeps the walk out of them.
+;;; so nothing drawn after it can show through it. A solid wall's
+;;; columns go to solidsegs (above), which keeps the walk out of them and
+;;; tells the sprites they are closed; their clip values stay as they were.
 ;;;
 ;;; The current seg is *SEG*, projected by PROJECT-LINE; ADD-LINE sets
 ;;; *SEG-SOLID* when it hides all behind it (a one-sided wall or a closed
@@ -264,65 +272,97 @@ covered; a window does not hide what is behind it."
 (defvar *buffer* nil "An unexposed window whose bit array holds the view.")
 (defvar *buffer-array* nil)
 (defvar *lines-drawn* 0 "Edges and posts drawn this frame.")
-(defvar *ceiling-clip* (make-array *view-width*) "Per column, the lowest row closed from above.")
-(defvar *floor-clip* (make-array *view-width*) "Per column, the highest row closed from below.")
+(defvar *ceiling-clip* (make-array *view-width*) "Per column, the lowest row closed from above, unless solidsegs covers the column (then it is closed whatever this says).")
+(defvar *floor-clip* (make-array *view-width*) "Per column, the highest row closed from below, unless solidsegs covers the column. In a closed column the two may cross.")
 (defvar *open-ceiling* (fillarray (make-array *view-width*) '(-1)) "*CEILING-CLIP* at the start of a frame.")
 (defvar *open-floor* (fillarray (make-array *view-width*) (list *view-height*)) "*FLOOR-CLIP* at the start.")
 
 (defmacro plot-span (x r0 r1)
   "Plot rows R0 to R1 (R0 <= R1, both on the view) of view column X white."
   `(progn (setq *lines-drawn* (1+ *lines-drawn*))
-          (sys:%draw-rectangle 2 (ash (1+ (- ,r1 ,r0)) 1) (ash ,x 1) (ash ,r0 1)
+          (sys:%draw-rectangle 3 (ash (1+ (- ,r1 ,r0)) 1) (* ,x 3) (ash ,r0 1)
                                tv:alu-andca *buffer*)))
 
 (defcompiled draw-edge (x0 r0 x1 r1)
   "Draw an edge white from view column X0, row R0 to column X1, row R1,
-as thick as a view pixel: two screen lines side by side."
+as thick as a row: two screen lines, one under the other. An edge's run
+moves at most a row a column, so on the screen it is never steeper than
+2 in 3."
   (setq *lines-drawn* (1+ *lines-drawn*))
-  (let ((buffer *buffer*) (h0 (ash x0 1)) (v0 (ash r0 1)) (h1 (ash x1 1)) (v1 (ash r1 1)))
-    (if (>= (- h1 h0) (abs (- v1 v0)))
-        (progn (sys:%draw-line h0 v0 (1+ h1) v1 tv:alu-andca t buffer)
-               (sys:%draw-line h0 (1+ v0) (1+ h1) (1+ v1) tv:alu-andca t buffer))
-        (progn (sys:%draw-line h0 v0 h1 v1 tv:alu-andca t buffer)
-               (sys:%draw-line (1+ h0) v0 (1+ h1) v1 tv:alu-andca t buffer)))))
+  (let ((buffer *buffer*) (h0 (* x0 3)) (v0 (ash r0 1)) (h1 (+ (* x1 3) 2)) (v1 (ash r1 1)))
+    (sys:%draw-line h0 v0 h1 v1 tv:alu-andca t buffer)
+    (sys:%draw-line h0 (1+ v0) h1 (1+ v1) tv:alu-andca t buffer)))
 
-(defmacro edge-step (start start-row prev row)
-  "Step an edge into column X: PREV is its row one column before (set to
-ROW here), START and START-ROW where its open run began (-1: none). Uses
-X and the column's open rows CT to CB as they were before this seg.
-Where the edge is shallow (a row at most from PREV) and open, the run
-goes on or starts. Elsewhere the run so far is drawn as one line and
-ends; a steep edge's rows between PREV and ROW are plotted in column X,
-the open ones only, so it cannot cross a nearer wall between columns."
-  `(let ((r ,row) (p ,prev))
-     (if (and (>= r ct) (<= r cb) (< (- r p) 2) (> (- r p) -2))
-         (if (minusp ,start) (setq ,start x ,start-row r))
-         (progn
-           (when (>= ,start 0)
-             (draw-edge ,start ,start-row (1- x) p)
-             (setq ,start -1))
-           (let ((a (if (< p r) (1+ p) r)) (b (if (> p r) (1- p) r)))
-             (if (< a ct) (setq a ct))
-             (if (> b cb) (setq b cb))
-             (if (<= a b) (plot-span x a b)))))
-     (setq ,prev r)))
+;;; STORE-WALL-RANGE's column loops are open coded for each kind of seg
+;;; (WINDOW-COLUMNS), so their variables are all bound once, in
+;;; STORE-WALL-RANGE (a compiled function has at most 64 local slots, and
+;;; each binding takes its own): X the column, CL and FL its clip values
+;;; (its open rows lie strictly between them, as they were before this
+;;; seg), YT YB YH YL the edges' rows there, NCL its new ceiling clip.
 
-(defmacro edge-end (start start-row prev last)
+(defcompiled plot-between (x p r cl fl)
+  "Plot the rows of column X a steep edge crosses from row P (where it
+was one column before) to row R, those strictly between CL and FL."
+  (let ((a (if (< p r) (1+ p) r)) (b (if (> p r) (1- p) r)))
+    (if (<= a cl) (setq a (1+ cl)))
+    (if (>= b fl) (setq b (1- fl)))
+    (if (<= a b) (plot-span x a b))))
+
+(defmacro edge-step (start start-row prev row steep back &optional shallow)
+  "Step an edge into column X, where its row is the variable ROW. START
+and START-ROW are where the edge's open run began (-1: none); BACK
+computes its row one column before. Where the edge is open, the run goes
+on or starts; elsewhere the run so far is drawn as one line and ends. A
+shallow edge (STEEP nil: at most a row a column) needs nothing more. A
+steep one keeps its row one column before in PREV (at the seg's first
+column, its own row there): a run goes on only where the edge moved at
+most a row, and elsewhere its rows between PREV and ROW are plotted in
+column X, the open ones only, so it cannot cross a nearer wall between
+columns. With SHALLOW true the edge is known shallow and STEEP is not
+tested."
+  (let ((shallow-step
+          `(if (and (> ,row cl) (< ,row fl))
+               (if (minusp ,start) (setq ,start x ,start-row ,row))
+               (when (>= ,start 0)
+                 (draw-edge ,start ,start-row (1- x) ,back)
+                 (setq ,start -1)))))
+    (if shallow
+        shallow-step
+        `(if ,steep
+             (progn
+               (if (and (> ,row cl) (< ,row fl) (< (- ,row ,prev) 2) (> (- ,row ,prev) -2))
+                   (if (minusp ,start) (setq ,start x ,start-row ,row))
+                   (progn
+                     (when (>= ,start 0)
+                       (draw-edge ,start ,start-row (1- x) ,prev)
+                       (setq ,start -1))
+                     (plot-between x ,prev ,row cl fl)))
+               (setq ,prev ,row))
+             ,shallow-step))))
+
+(defmacro edge-end (start start-row last row)
   "Draw an edge's run START, START-ROW still open at column LAST, where
-its row is PREV."
-  `(if (>= ,start 0) (draw-edge ,start ,start-row ,last ,prev)))
+its row is ROW."
+  `(if (>= ,start 0) (draw-edge ,start ,start-row ,last ,row)))
 
-(defmacro post (x top bottom ct cb)
-  "Plot column X's rows from TOP to BOTTOM that lie in CT to CB: a
-vertical edge."
-  `(let ((a (max ,top ,ct)) (b (min ,bottom ,cb)))
-     (if (<= a b) (plot-span ,x a b))))
+(defcompiled post (x top bottom cl fl)
+  "Plot column X's rows from TOP to BOTTOM that lie strictly between its
+clip values CL and FL: a vertical edge."
+  (let ((a (max top (1+ cl))) (b (min bottom (1- fl))))
+    (if (<= a b) (plot-span x a b))))
 
 (defmacro row-fraction (height tz vz)
   "The row of HEIGHT at depth TZ from an eye at height VZ, in 1024ths of
 a row."
-  `(let* ((n (* (- ,height ,vz) *focal-y*)) (tz ,tz) (q (truncate n tz)))
-     (- (ash *center-y* 10) (+ (ash q 10) (truncate (ash (- n (* q tz)) 10) tz)))))
+  `(let ((n (* (- ,height ,vz) *focal-y*)) (tz ,tz))
+     (- (ash *center-y* 10)
+        ;; N/TZ in 1024ths, truncated: one divide while N * 1024 stays a
+        ;; fixnum, else the whole rows and the fraction apart (the same
+        ;; quotient: truncation rounds both toward zero).
+        (if (and (< n 16384) (> n -16384))
+            (truncate (ash n 10) tz)
+            (let ((q (truncate n tz)))
+              (+ (ash q 10) (truncate (ash (- n (* q tz)) 10) tz)))))))
 
 (defmacro both-sky (front back)
   "True when sectors FRONT and BACK are both open to the sky."
@@ -341,6 +381,79 @@ topfrac and topstep)."
     (setq *edge-step* step)
     (+ y1 (* step (- first sx1)))))
 
+(defmacro steep (step)
+  "True when an edge stepping STEP 1024ths of a row a column can move
+more than a row from one column to the next."
+  `(> (abs ,step) 1024))
+
+(defmacro window-columns (top bottom shallow)
+  "STORE-WALL-RANGE's column loop for a two-sided seg, open coded for one
+kind of its top and its bottom: TOP is NIL (no ceiling edge), EDGE or
+UPPER (the edge and an upper wall's bottom), BOTTOM NIL, EDGE or LOWER;
+SHALLOW true when no edge is steep. Each column draws the edges and then
+narrows its open rows: the new clip values come from the rows inside the
+front ceiling and floor (R_RenderSegLoop's yl and yh) and the upper and
+lower walls. They only ever narrow, so a column already closed stays
+closed and needs no test."
+  `(do () ((> x last))
+     (setq cl (aref cclip x) fl (aref fclip x) yt (ash ty -10) yb (ash by -10)
+           ,@(if (eq top 'upper) '(yh (ash hy -10)))
+           ,@(if (eq bottom 'lower) '(yl (ash ly -10))))
+     ,@(if top `((edge-step ts tr pt yt tsteep (ash (- ty tstep) -10) ,shallow)))
+     ,@(if bottom `((edge-step bs br pb yb bsteep (ash (- by bstep) -10) ,shallow)))
+     ,@(if (eq top 'upper) `((edge-step hs hr ph yh hsteep (ash (- hy hstep) -10) ,shallow)))
+     ,@(if (eq bottom 'lower) `((edge-step ls lr pl yl lsteep (ash (- ly lstep) -10) ,shallow)))
+     (setq ncl ,(if (eq top 'upper)
+                      ;; YT is the edge's row; O the first open row under it.
+                      '(progn (setq o (if (> yt cl) yt (1+ cl)) mid (if (>= yh fl) (1- fl) yh))
+                              (if (>= mid o) mid (1- o)))
+                      '(if (> yt cl) yt cl)))
+     (aset ncl cclip x)
+     (aset ,(if (eq bottom 'lower)
+                  ;; O: the last open row above the floor's edge.
+                  '(progn (setq o (if (< yb fl) yb (1- fl)) mid (if (<= yl ncl) (1+ ncl) yl))
+                          (if (<= mid o) mid (1+ o)))
+                  '(if (< yb fl) yb fl))
+           fclip x)
+     (setq ty (+ ty tstep) by (+ by bstep)
+           ,@(if (eq top 'upper) '(hy (+ hy hstep)))
+           ,@(if (eq bottom 'lower) '(ly (+ ly lstep)))
+           x (1+ x))))
+
+(defmacro end-posts (column)
+  "STORE-WALL-RANGE's vertical edges at a linedef's end in COLUMN, before
+its open rows narrow: a solid wall's, an upper wall's and a lower wall's
+sides, their rows those of column FIRST stepped on."
+  `(progn
+     (setq x ,column cl (aref cclip x) fl (aref fclip x) o (- x first)
+           yt (ash (+ ty (* o tstep)) -10) yb (ash (+ by (* o bstep)) -10))
+     (if solid (post x yt yb cl fl))
+     (if upper (post x yt (ash (+ hy (* o hstep)) -10) cl fl))
+     (if lower (post x (ash (+ ly (* o lstep)) -10) yb cl fl))
+     (setq x first)))
+
+(defmacro solid-columns (shallow)
+  "STORE-WALL-RANGE's column loop for a solid seg: its top and bottom
+edges; SHALLOW true when neither is steep. Its columns' clip values stay:
+solidsegs covers them once the seg is drawn."
+  `(do () ((> x last))
+     (setq cl (aref cclip x) fl (aref fclip x) yt (ash ty -10) yb (ash by -10))
+     (edge-step ts tr pt yt tsteep (ash (- ty tstep) -10) ,shallow)
+     (edge-step bs br pb yb bsteep (ash (- by bstep) -10) ,shallow)
+     (setq ty (+ ty tstep) by (+ by bstep) x (1+ x))))
+
+(defmacro window-kinds (shallow)
+  "WINDOW-COLUMNS for the current seg's kind of top and bottom."
+  `(cond (upper (cond (lower (window-columns upper lower ,shallow))
+                      (bottom-edge (window-columns upper edge ,shallow))
+                      (t (window-columns upper nil ,shallow))))
+         (top-edge (cond (lower (window-columns edge lower ,shallow))
+                         (bottom-edge (window-columns edge edge ,shallow))
+                         (t (window-columns edge nil ,shallow))))
+         (lower (window-columns nil lower ,shallow))
+         (bottom-edge (window-columns nil edge ,shallow))
+         (t (window-columns nil nil ,shallow))))
+
 (defcompiled store-wall-range (first last)
   "R_StoreWallRange and R_RenderSegLoop: draw the current seg's edges over
 columns FIRST to LAST where they lie in each column's open rows, then
@@ -348,10 +461,19 @@ narrow those rows. The edges: the front ceiling's and floor's where they
 meet the seg (on a two-sided line only where the height changes), the
 bottom of an upper wall and the top of a lower wall, each drawn as a
 line over each run of columns where it is open, and vertical edges at
-the linedef's ends. A solid seg closes its columns. A two-sided one
-closes the rows above its upper wall or, without one, down to its front
-ceiling's edge, and the rows below its lower wall or, without one, up
-to its front floor's edge."
+the linedef's ends. A solid seg leaves its columns to solidsegs, which
+then covers them (the sprites read it too). A two-sided one closes the
+rows above its upper wall or, without one, down to its front ceiling's
+edge, and the rows below its lower wall or, without one, up to its front
+floor's edge.
+
+Each edge's row steps by a sum a column, kept in 1024ths so that its
+whole row is one shift: TY and BY give the top and bottom rows (the
+ceiling's edge rounded down into the open rows, the floor's rounded up),
+HY and LY the upper wall's bottom and the lower wall's top. Where the
+front ceiling or floor has no edge, TY and BY give the row above it or
+below it instead: the rows a column keeps closed, where an edge would
+close its own row too."
   (let* ((seg *seg*) (solid *seg-solid*)
          (front (aref *seg-front* seg)) (back (aref *seg-back* seg))
          (bc (if (minusp back) 0 (aref *sector-ceiling* back)))
@@ -366,65 +488,39 @@ to its front floor's edge."
          (upper (and (not solid) (< bc fc) (> bc ff)))
          (lower (and (not solid) (> bf ff) (< bf fc)))
          (ends (aref *seg-ends* seg))
-         (cclip *ceiling-clip*) (fclip *floor-clip*) (height *view-height*)
-         ;; Per edge (top, bottom, high, low): its row in 1024ths and the
-         ;; change a column, its whole row one column before, and the
-         ;; start column and row of its open run (-1: none).
-         (top 0) (top-step 0) (pt 0) (ts -1) (tr 0)
-         (bottom 0) (bottom-step 0) (pb 0) (bs -1) (br 0)
-         (high 0) (high-step 0) (ph 0) (hs -1) (hr 0)
-         (low 0) (low-step 0) (pl 0) (ls -1) (lr 0))
-    (setq top (edge-rows fc first) top-step *edge-step*
-          bottom (edge-rows ff first) bottom-step *edge-step*)
-    (if upper (setq high (edge-rows bc first) high-step *edge-step*))
-    (if lower (setq low (edge-rows bf first) low-step *edge-step*))
-    (setq pt (ash (+ top 1023) -10) pb (ash bottom -10) ph (ash high -10) pl (ash (+ low 1023) -10))
+         (cclip *ceiling-clip*) (fclip *floor-clip*)
+         ;; Per edge (top, bottom, high, low): its row sum and the change
+         ;; a column, whether it is steep, its row one column before
+         ;; (steep edges only), and the start column and row of its open
+         ;; run (-1: none).
+         (ty (edge-rows fc first)) (tstep *edge-step*) (tsteep (steep tstep))
+         (by (edge-rows ff first)) (bstep *edge-step*) (bsteep (steep bstep))
+         (hy 0) (hstep 0) (hsteep nil) (ly 0) (lstep 0) (lsteep nil)
+         (pt 0) (ts -1) (tr 0) (pb 0) (bs -1) (br 0)
+         (ph 0) (hs -1) (hr 0) (pl 0) (ls -1) (lr 0)
+         ;; The column loops' variables (see WINDOW-COLUMNS).
+         (x first) (cl 0) (fl 0) (yt 0) (yb 0) (yh 0) (yl 0) (ncl 0) (mid 0) (o 0))
+    (if upper (setq hy (edge-rows bc first) hstep *edge-step* hsteep (steep hstep)))
+    (if lower (setq ly (+ (edge-rows bf first) 1023) lstep *edge-step* lsteep (steep lstep)))
+    (setq ty (+ ty (if top-edge 1023 -1)) by (if bottom-edge by (+ by 1024)))
+    (setq pt (ash ty -10) pb (ash by -10) ph (ash hy -10) pl (ash ly -10))
     ;; The vertical edges at the linedef's ends, before their columns'
     ;; open rows narrow; their rows are those of column FIRST stepped on.
-    (dolist (x (list (if (and (= first *sx1*) (not *clipped1*) (not (zerop (logand ends 1)))) first)
-                     (if (and (= last (1- *sx2*)) (not *clipped2*) (not (zerop (logand ends 2)))) last)))
-      (when x
-        (let ((ct (1+ (aref cclip x))) (cb (1- (aref fclip x))) (n (- x first)))
-          (let ((yt (ash (+ top (* n top-step) 1023) -10)) (yb (ash (+ bottom (* n bottom-step)) -10)))
-            (if solid (post x yt yb ct cb))
-            (if upper (post x yt (ash (+ high (* n high-step)) -10) ct cb))
-            (if lower (post x (ash (+ low (* n low-step) 1023) -10) yb ct cb))))))
-    (do ((x first (1+ x))) ((> x last))
-      (let ((yt (ash (+ top 1023) -10)) (yb (ash bottom -10))
-            (ct (1+ (aref cclip x))) (cb (1- (aref fclip x))))
-        (if top-edge (edge-step ts tr pt yt))
-        (if bottom-edge (edge-step bs br pb yb))
-        (if upper (edge-step hs hr ph (ash high -10)))
-        (if lower (edge-step ls lr pl (ash (+ low 1023) -10)))
-        (cond (solid (aset height cclip x) (aset -1 fclip x))
-              ((<= ct cb)
-               ;; OT, OB: the open rows inside the front ceiling and floor
-               ;; (R_RenderSegLoop's yl and yh).
-               (let ((ot (if (> yt ct) yt ct)) (ob (if (< yb cb) yb cb)))
-                 (aset (cond (upper (let ((mid (if (> ph cb) cb ph)))
-                                      (if (>= mid ot) mid (1- ot))))
-                             ((and top-edge (= ot yt)) ot)
-                             (t (1- ot)))
-                       cclip x)
-                 (let ((ct (1+ (aref cclip x))))
-                   (aset (cond (lower (let ((mid (if (< pl ct) ct pl)))
-                                        (if (<= mid ob) mid (1+ ob))))
-                               ((and bottom-edge (= ob yb)) ob)
-                               (t (1+ ob)))
-                         fclip x)))))
-        (setq top (+ top top-step) bottom (+ bottom bottom-step)
-              high (+ high high-step) low (+ low low-step))))
-    (edge-end ts tr pt last) (edge-end bs br pb last)
-    (edge-end hs hr ph last) (edge-end ls lr pl last)))
+    (if (and (= first *sx1*) (not *clipped1*) (not (zerop (logand ends 1)))) (end-posts first))
+    (if (and (= last (1- *sx2*)) (not *clipped2*) (not (zerop (logand ends 2)))) (end-posts last))
+    (if solid
+        (if (or tsteep bsteep) (solid-columns nil) (solid-columns t))
+        (if (or tsteep bsteep hsteep lsteep) (window-kinds nil) (window-kinds t)))
+    (edge-end ts tr last (ash (- ty tstep) -10)) (edge-end bs br last (ash (- by bstep) -10))
+    (edge-end hs hr last (ash (- hy hstep) -10)) (edge-end ls lr last (ash (- ly lstep) -10))))
 
 (defcompiled add-line (seg)
   "R_AddLine: cull SEG when it faces away or shows nothing, project it,
 cull it when it misses the view, and clip it against the solid walls
 drawn so far."
-  (let* ((v1 (aref *seg-v1* seg)) (v2 (aref *seg-v2* seg))
-         (x1 (aref *vertex-x* v1)) (y1 (aref *vertex-y* v1))
-         (x2 (aref *vertex-x* v2)) (y2 (aref *vertex-y* v2))
-         (vx *view-x*) (vy *view-y*))
+  (let ((x1 (aref *seg-x1* seg)) (y1 (aref *seg-y1* seg))
+        (x2 (aref *seg-x2* seg)) (y2 (aref *seg-y2* seg))
+        (vx *view-x*) (vy *view-y*))
     ;; A seg faces the viewer when the viewer is on its right (front)
     ;; side, as in POINT-ON-SIDE.
     (when (< (* (- x2 x1) (- vy y1)) (* (- y2 y1) (- vx x1)))
@@ -510,7 +606,9 @@ back half whose box is hidden, and everything once the screen is full.
 A subsector's segs go to ADD-LINE in turn (R_Subsector)."
   (cond ((screen-full))
         ((minusp bspnum)
-         (if *sprites* (add-sprites (- -1 bspnum)))
+         ;; ADD-SPRITES only for a subsector with things this frame.
+         (if (and *sprites* (= (aref *ss-things-frame* (- -1 bspnum)) *frame-number*))
+             (add-sprites (- -1 bspnum)))
          (let ((first (aref *ssector-first* (- -1 bspnum))))
            (do ((seg first (1+ seg))
                 (end (+ first (aref *ssector-count* (- -1 bspnum)))))
@@ -544,7 +642,7 @@ viewer into the view buffer."
     (setq *lines-drawn* 0 *frame-number* (1+ *frame-number*))
     (if *sprites* (clear-sprites))
     (tv:prepare-sheet (buffer)
-      (sys:%draw-rectangle (* *view-width* *pixel*) (* *view-height* *pixel*) 0 0 tv:alu-ior buffer)
+      (sys:%draw-rectangle *screen-width* (* *view-height* *pixel*) 0 0 tv:alu-ior buffer)
       (render-bsp-node *bsp-root*))))
 
 ;;; The screen during play: a window over the whole main screen, black,
@@ -556,7 +654,7 @@ viewer into the view buffer."
 
 (defcompiled show-view ()
   "Copy the view buffer onto the play window."
-  (send *play-window* ':bitblt tv:alu-seta (* *view-width* *pixel*) (* *view-height* *pixel*)
+  (send *play-window* ':bitblt tv:alu-seta *screen-width* (* *view-height* *pixel*)
         *buffer-array* 0 0 *view-left* *view-top*))
 
 (defcompiled render-frame ()
@@ -675,6 +773,14 @@ took and the sum of its numbers to OZ: //download//load.text."
     ;; Two tables stand for single values.
     (setq *bsp-root* (aref *bsp-root* 0)
           *player-start* (listarray *player-start*))
+    ;; Each seg's ends, so the walk reads them without the vertex tables.
+    (let ((n (array-length *seg-v1*)))
+      (setq *seg-x1* (make-array n) *seg-y1* (make-array n)
+            *seg-x2* (make-array n) *seg-y2* (make-array n))
+      (dotimes (i n)
+        (let ((v1 (aref *seg-v1* i)) (v2 (aref *seg-v2* i)))
+          (aset (aref *vertex-x* v1) *seg-x1* i) (aset (aref *vertex-y* v1) *seg-y1* i)
+          (aset (aref *vertex-x* v2) *seg-x2* i) (aset (aref *vertex-y* v2) *seg-y2* i))))
     (let ((took (- (time:microsecond-time) start)))
       (when report
         (with-open-file (s "OZ: //download//load.text" ':direction ':output)
@@ -684,11 +790,11 @@ took and the sum of its numbers to OZ: //download//load.text."
   "Make the sine table, the view buffer and the play window, and put the
 play window up."
   (or *sine* (setq *sine* (make-sine-table)))
-  (or (and *buffer* (= (tv:sheet-width *buffer*) (* *view-width* *pixel*))
+  (or (and *buffer* (= (tv:sheet-width *buffer*) *screen-width*)
            (= (tv:sheet-height *buffer*) (* *view-height* *pixel*)))
       (setq *buffer* (tv:make-window 'tv:window ':superior tv:main-screen
                                      ':left 0 ':top 0
-                                     ':width (* *view-width* *pixel*)
+                                     ':width *screen-width*
                                      ':height (* *view-height* *pixel*)
                                      ':borders nil ':label nil ':blinker-p nil
                                      ':save-bits t ':deexposed-typeout-action ':permit)))
@@ -701,7 +807,7 @@ play window up."
                                           ':borders nil ':label nil ':blinker-p nil
                                           ':save-bits t ':deexposed-typeout-action ':permit)))
   (setq *view-left* (max 0 (truncate (- (tv:sheet-inside-width *play-window*)
-                                        (* *view-width* *pixel*)) 2))
+                                        *screen-width*) 2))
         *view-top* (max 0 (truncate (- (tv:sheet-inside-height *play-window*)
                                        (* *view-height* *pixel*) *status-height*) 2)))
   (send terminal-io ':clear-input)

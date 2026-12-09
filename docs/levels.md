@@ -135,8 +135,8 @@ What differs:
   ("Drawing") describes it. A line whose sectors differ only in
   textures or light is not drawn. No floors, ceilings, lighting or
   textures.
-* **Aspect.** The view is 384 by 240 view pixels (Doom's 320 by 200
-  times 1.2), each 2 by 2 screen pixels, with
+* **Aspect.** The view is Doom's 320 by 200 times 1.2, 768 by 480
+  screen pixels in 256 columns of 3 pixels and 240 rows of 2, with
   Doom's 90 degree field of view; heights are scaled by 1.2 more, as
   Doom's pixels were 1.2 times taller than wide on a 4:3 monitor.
 

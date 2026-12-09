@@ -45,4 +45,16 @@ class SpritesTest < Minitest::Test
   def test_rows_pack_sixteen_pixels_to_a_number_high_bit_first
     assert_equal [0x8001, 0x4000], Sprites.row_words([true] + ([false] * 14) + [true, false, true])
   end
+
+  def test_status_tables_hold_one_outline_per_status_picture_in_order
+    bytes = patch
+    lumps = Sprites::STATUS_PICTURES.map { Wad::Lump.new(name: _1, offset: 0, size: bytes.bytesize) }
+    tables = Sprites.status_tables(bytes, lumps, [0, 200, 10])
+    count = Sprites::STATUS_PICTURES.size
+    assert_equal 35, count
+    assert_equal [5] * count, tables[:st_width]
+    assert_equal [4] * count, tables[:st_height]
+    assert_equal (0...count).map { _1 * 4 }, tables[:st_start]
+    assert_equal count * 4, tables[:st_bits].size
+  end
 end
