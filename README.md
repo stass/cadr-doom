@@ -50,6 +50,7 @@ and for the Freedoom levels' BSD-3-Clause licence).
 | `docs/stage1.md` | what the speed and input tests found |
 | `docs/levels.md` | Freedoom, the converter, the renderer and what it costs |
 | `docs/play.md` | collision, movement, doors and lifts, things, monsters and shooting, the game clock, and what they cost |
+| `docs/renderer-plan.md` | where a frame goes, what was tried to make it cheaper, and the steps planned |
 
 ## Running
 
