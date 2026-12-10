@@ -27,8 +27,12 @@
 ;;; then (doom-setup) and (doom-show); lisp/play.lisp moves through it.
 
 (defmacro defcompiled (name args &body body)
-  "Define NAME and compile it at load time."
-  `(progn (defun ,name ,args ,@body) (compile ',name)))
+  "Define NAME compiled. Loaded from source, the DEFUN is interpreted, so
+NAME is compiled at load time; compiled by tools/compile-qfasl, the DEFUN
+is already compiled and the test skips COMPILE, which cannot compile a
+function that has no interpreted definition."
+  `(progn (defun ,name ,args ,@body)
+          (or (compiled-function-p #',name) (compile ',name))))
 
 ;;; The view: Doom's full-screen 320x200 view (as with the status bar
 ;;; hidden) scaled by 1.2 to 768x576 screen pixels, with its 90 degree

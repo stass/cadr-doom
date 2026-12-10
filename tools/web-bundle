@@ -3,21 +3,26 @@
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 # frozen_string_literal: true
 
-# usage: web-bundle MAP SPR OUTDIR
+# usage: web-bundle MAP SPR QFASLDIR OUTDIR
 #
 # Writes into OUTDIR the files the webcadr page needs to play Doom with
-# one click: lisp/doom.lisp, every file it loads from OZ: /upload/ (the
-# .lisp files from lisp/ and front.pic from beside MAP), E1M1's map and
+# one click: lisp/doom.lisp, every file it loads from OZ: /upload/ (for
+# each program file NAME it loads without a type, NAME.qfasl from
+# QFASLDIR, as tools/compile-qfasl made it, and NAME.lisp from lisp/, its
+# source; front.pic from beside MAP), E1M1's map and
 # sprite files MAP and SPR, the later maps' e1mN.map and e1mN.spr found
 # beside MAP (as tools/wad2front, tools/wad2map and tools/wad2sprites
-# made them with --notice), and NOTICE and COPYING. The .lisp files come
-# from doom.lisp itself. Every converted file must carry Freedoom's
+# made them with --notice), and NOTICE and COPYING. The program's file
+# names come from doom.lisp itself, and QFASLDIR's SOURCES.sha256 must
+# give each NAME.lisp's digest as it is in lisp/, so that no QFASL file
+# is older than its source. Every converted file must carry Freedoom's
 # notice, since the page serves it. OUTDIR must
 # be new or empty, so that it holds nothing else for the page to serve.
 
+require "digest"
 require "fileutils"
 
-USAGE = "usage: web-bundle MAP SPR OUTDIR"
+USAGE = "usage: web-bundle MAP SPR QFASLDIR OUTDIR"
 ROOT = File.expand_path("..", __dir__)
 ENTRY = "doom.lisp"
 FREEDOOM_NOTICE = "Contributors to the Freedoom project."
@@ -30,8 +35,16 @@ def uploads(source) =
 
 def fail_with(message) = abort("web-bundle: #{message}")
 
-abort USAGE unless ARGV.size == 3
-map, spr, out = ARGV
+# The SHA-256 of each source file compile-qfasl compiled, from its
+# SOURCES.sha256 (shasum's lines: digest, two spaces, file name).
+def compiled_sources(qfasl_dir)
+  path = File.join(qfasl_dir, "SOURCES.sha256")
+  fail_with("#{path}: no such file (tools/compile-qfasl makes it)") unless File.file?(path)
+  File.read(path).lines.to_h { _1.split.reverse }
+end
+
+abort USAGE unless ARGV.size == 4
+map, spr, qfasl_dir, out = ARGV
 fail_with("MAP must be a .map file and SPR a .spr file") unless File.extname(map) == ".map" && File.extname(spr) == ".spr"
 # Beside MAP: front.pic (tools/wad2front), and the later maps' pairs
 # e1m2.map and e1m2.spr to e1m9.map and e1m9.spr, as many as there are;
@@ -47,11 +60,19 @@ data.each_value do |path|
 end
 
 names = uploads(File.read(File.join(ROOT, "lisp", ENTRY)))
-sources = names.to_h do |name|
-  path = data[name] || File.join(ROOT, "lisp", name)
-  fail_with("#{ENTRY} loads #{name}, which is not in lisp/ or beside MAP") unless File.file?(path)
-  [name, path]
-end
+compiled = compiled_sources(qfasl_dir)
+# A name without a type is a program file: its QFASL file and its source.
+sources = names.flat_map do |name|
+  next [[name, data[name]]] if data.key?(name)
+  fail_with("#{ENTRY} loads #{name}, which is neither a program file nor beside MAP") if name.include?(".")
+  source = File.join(ROOT, "lisp", "#{name}.lisp")
+  qfasl = File.join(qfasl_dir, "#{name}.qfasl")
+  fail_with("#{ENTRY} loads #{name}, which is not in lisp/") unless File.file?(source)
+  fail_with("#{qfasl}: no such file (tools/compile-qfasl)") unless File.file?(qfasl)
+  fail_with("#{qfasl} was not compiled from lisp/#{name}.lisp as it is now") unless
+    compiled["#{name}.lisp"] == Digest::SHA256.file(source).hexdigest
+  [["#{name}.lisp", source], ["#{name}.qfasl", qfasl]]
+end.to_h
 # The maps are loaded by lisp/level.lisp when play reaches them, not by
 # name in doom.lisp.
 sources = data.merge(sources)

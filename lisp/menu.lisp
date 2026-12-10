@@ -23,15 +23,17 @@
 ;;; and N to answer a question. The page has no arrow keys and keeps
 ;;; Escape for itself; Tab is the PC key the page passes through.
 
-(defconst *front-names*
-  '(titlepic m_doom m_ngame m_option m_rdthis m_quitg m_newg m_skill
-    m_jkill m_rough m_hurt m_ultra m_nmare m_skull1 m_skull2
-    m_optttl m_endgam m_messg m_msgon m_msgoff
-    wif wienter wiostk wiosti wiscrt2 witime wipar wipcnt wicolon
-    winum0 winum1 winum2 winum3 winum4 winum5 winum6 winum7 winum8 winum9
-    wilv00 wilv01 wilv02 wilv03 wilv04 wilv05 wilv06 wilv07 wilv08)
-  "The front file's pictures in its order (tools/front.rb NAMES); the
-font's characters 33 to 95 follow them.")
+;; At compile time too: PIC looks names up in it as it expands.
+(eval-when (compile load eval)
+  (defconst *front-names*
+    '(titlepic m_doom m_ngame m_option m_rdthis m_quitg m_newg m_skill
+      m_jkill m_rough m_hurt m_ultra m_nmare m_skull1 m_skull2
+      m_optttl m_endgam m_messg m_msgon m_msgoff
+      wif wienter wiostk wiosti wiscrt2 witime wipar wipcnt wicolon
+      winum0 winum1 winum2 winum3 winum4 winum5 winum6 winum7 winum8 winum9
+      wilv00 wilv01 wilv02 wilv03 wilv04 wilv05 wilv06 wilv07 wilv08)
+    "The front file's pictures in its order (tools/front.rb NAMES); the
+font's characters 33 to 95 follow them."))
 (defconst *font-first* (length *front-names*) "The picture of character 33, !.")
 (defconst *front-count* (+ *font-first* 63))
 
@@ -67,6 +69,8 @@ an error otherwise."
         (setq next (+ next (* h (truncate (+ w 15) 16))
                       (if (zerop halo) 0 (* (+ h halo halo) (truncate (+ w halo halo 15) 16)))))))))
 
+(defvar *front-rows-first* nil "ROWS-FIRST-P, when the pictures were loaded.")
+
 (defun front-load (file)
   "Load the front FILE written by tools/wad2front: read every table, check
 them and the file's sum, and only then replace the pictures loaded before."
@@ -99,8 +103,6 @@ them and the file's sum, and only then replace the pictures loaded before."
 
 (defmacro doom-x (x) `(+ *view-left* (truncate (* ,x 12) 5)))
 (defmacro doom-y (y) `(+ *view-top* (truncate (* ,y 72) 25)))
-
-(defvar *front-rows-first* nil "ROWS-FIRST-P, when the pictures were loaded.")
 
 (defcompiled to-width (to)
   "The width of TO, the play window or a bit array."

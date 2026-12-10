@@ -11,13 +11,18 @@
 ;;; loads the game and shows the title; a key opens the menu (see
 ;;; menu.lisp for its keys and play.lisp for play's; Quit Game or Q gives
 ;;; the Listener back).
+;;;
+;;; Each file is loaded without a type: System 100's LOAD opens
+;;; NAME.qfasl when there is one and NAME.lisp otherwise. Uploading the
+;;; QFASL files tools/compile-qfasl makes, as the webcadr page does,
+;;; skips reading and compiling the sources.
 
-(load "OZ: //upload//render.lisp")
-(load "OZ: //upload//world.lisp")
-(load "OZ: //upload//things.lisp")
-(load "OZ: //upload//sprites.lisp")
-(load "OZ: //upload//play.lisp")
-(load "OZ: //upload//menu.lisp")
-(load "OZ: //upload//level.lisp")
+(load "OZ: //upload//render")
+(load "OZ: //upload//world")
+(load "OZ: //upload//things")
+(load "OZ: //upload//sprites")
+(load "OZ: //upload//play")
+(load "OZ: //upload//menu")
+(load "OZ: //upload//level")
 (front-load "OZ: //upload//front.pic")
 (doom-main)

@@ -46,6 +46,8 @@ and for the Freedoom levels' BSD-3-Clause licence).
 | `tools/events.mjs` | writes the key-event log `run-on-lispm` replays |
 | `tools/check-play` | plays E1M1 headless: a walk, a wall, a closed and an opened door, a fight; checks where the player stops, that a monster dies and that monsters hurt, and saves the views |
 | `tools/check-front` | runs the title, the menus, a new game, a pickup message, E1M1's exit, the intermission and E1M2 headless; checks the map, skill and message each ends on, and saves the screens |
+| `tools/compile-qfasl` | compiles the files `doom.lisp` loads to QFASL files on the emulated machine, headless |
+| `tools/web-bundle` | gathers the files the webcadr page serves to play Doom with one click |
 | `docs/front.md` | the title, the menus, skills, messages, exits and the intermission |
 | `docs/stage1.md` | what the speed and input tests found |
 | `docs/levels.md` | Freedoom, the converter, the renderer and what it costs |
@@ -194,14 +196,27 @@ On the webcadr page (it starts at the Listener, logged in):
    and `e1m1.spr` with the page's Upload command; uploaded files appear on
    the file server under `OZ: /upload/` (webcadr's
    `docs/things-to-try.md`, item 27).
-3. Type `(load "OZ: //upload//doom.lisp")` and press Return. Loading the
-   map, compiling the code and setting up play take about 39 million
-   macroinstructions, so it takes a while; then the play window covers
-   the screen: the view, black with white edges, and the status bar
-   under it.
+3. Type `(load "OZ: //upload//doom.lisp")` and press Return. Loading and
+   compiling the code and reading `front.pic` take about 132 million
+   macroinstructions, so it takes a while; then the title covers the
+   screen, and a key opens the menu.
 
-`tools/web-bundle MAP SPR OUTDIR` gathers the same files, `doom.lisp`,
-the files it loads (with `front.pic` from beside MAP), E1M1's MAP and
+`doom.lisp` loads each program file without a type, and System 100's
+`load` opens `NAME.qfasl` when there is one and `NAME.lisp` otherwise.
+`tools/compile-qfasl QFASLDIR` compiles the program once, headless:
+the guest compiles each file in `doom.lisp`'s order with
+`compiler:qc-file` into `OZ: /download/` and loads its source before
+compiling the next, and the tool keeps the QFASL files with
+`SOURCES.sha256`, the digests of the sources compiled. Uploading the
+QFASL files beside the sources skips reading and compiling the sources:
+the program loads in about 6 million macroinstructions instead of 74
+million. Reading `front.pic` (`front-load`) takes about 58 million more
+either way, so the whole load takes about 64 million instead of 132.
+
+`tools/web-bundle MAP SPR QFASLDIR OUTDIR` gathers the same files,
+`doom.lisp`, the files it loads (each program file's QFASL file from
+QFASLDIR, refused unless `SOURCES.sha256` matches the source in `lisp/`,
+and its `.lisp` source; `front.pic` from beside MAP), E1M1's MAP and
 SPR, the later maps' `e1mN.map` and `e1mN.spr` found beside MAP,
 `NOTICE` and `COPYING`, into OUTDIR; a webcadr
 build given that directory as `LM_DOOM` offers Doom under Demos, where

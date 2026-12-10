@@ -1,0 +1,65 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
+#
+# usage: compile-qfasl OUTDIR
+#
+# Compiles the files lisp/doom.lisp loads (render, world, things,
+# sprites, play, menu, level) to QFASL files on the emulated CADR,
+# headless (tools/run-on-lispm), and writes NAME.qfasl for each into
+# OUTDIR, with SOURCES.sha256 holding the SHA-256 of each NAME.lisp
+# compiled, which tools/web-bundle checks against lisp/.
+#
+# The guest compiles each file with COMPILER:QC-FILE into OZ: /download/,
+# then loads its source, so that the next file compiles with the macros,
+# structures and variables the earlier ones define, in the order
+# doom.lisp loads them. Each output must begin with the QFASL check,
+# 143150 and 71660 octal; a run that stops short of writing every file
+# fails, and the run's screen shows why. The tool prints the compiler's
+# warnings and fails on any that reports an error.
+set -eu
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+SCRATCH=${DOOM_SCRATCH:-$REPO/scratch}
+[ $# -eq 1 ] || { echo "usage: compile-qfasl OUTDIR" >&2; exit 2; }
+out=$1
+# The typeless loads in doom.lisp, outside comments.
+names=$(grep -v '^[[:space:]]*;' "$REPO/lisp/doom.lisp" |
+  sed -n 's|^(load "OZ: //upload//\([a-z0-9-]*\)")$|\1|p')
+[ -n "$names" ] || { echo "compile-qfasl: no loads in lisp/doom.lisp" >&2; exit 1; }
+mkdir -p "$SCRATCH/runs"
+work=$(mktemp -d "$SCRATCH/runs/compile.XXXXXX")
+driver=$work/compile-all.lisp
+{
+  echo ';;; -*- Mode:LISP; Package:USER; Base:10 -*-'
+  echo '(with-open-file (log "OZ: //download//compile.log" (quote :direction) (quote :output))'
+  echo '  (let ((standard-output log) (error-output log))'
+  echo '    (dolist (name (quote ('
+  for n in $names; do echo "      \"$n\""; done
+  echo '      )))'
+  echo '      (compiler:qc-file (string-append "OZ: //upload//" name ".lisp")'
+  echo '                        (string-append "OZ: //download//" name ".qfasl"))'
+  echo '      (load (string-append "OZ: //upload//" name ".lisp")))))'
+} > "$driver"
+set --
+for n in $names; do set -- "$@" -u "$REPO/lisp/$n.lisp"; done
+run=$("$REPO/tools/run-on-lispm" -b 1000000000 "$@" "$driver" '(sys:%halt)' | tail -n 1)
+log=$run/download/compile.log
+[ -f "$log" ] || { echo "compile-qfasl: no compile.log; see $run/screen.png" >&2; exit 1; }
+# The compiler's warnings; one that says Error (a macro that failed to
+# expand, say) means compiled code that would fail at run time.
+cat "$log"; echo
+! grep -q 'Error' "$log" || { echo "compile-qfasl: the compiler reported errors; see $log" >&2; exit 1; }
+mkdir -p "$out"
+for n in $names; do
+  f=$run/download/$n.qfasl
+  [ -f "$f" ] || { echo "compile-qfasl: no $n.qfasl; see $run/screen.png" >&2; exit 1; }
+  # The QFASL check: the first two 16-bit elements, low byte first.
+  [ "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" = "68c6b073" ] || {
+    echo "compile-qfasl: $f does not begin as a QFASL file" >&2
+    exit 1
+  }
+  cp "$f" "$out/$n.qfasl"
+done
+(cd "$REPO/lisp" && for n in $names; do shasum -a 256 "$n.lisp"; done) > "$out/SOURCES.sha256"
+grep '^stop' "$run/lm.out" || true
+echo "$run"
