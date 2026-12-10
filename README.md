@@ -1,5 +1,7 @@
 # cadr-doom
 
+PLAY LIVE at [webcadr](https://github.com/stass/webcadr) website.
+
 An outline Doom for the MIT CADR Lisp Machine: a Zetalisp program for
 System 100 that draws Doom levels as white edges on black, with hidden
 lines removed, run here inside the
