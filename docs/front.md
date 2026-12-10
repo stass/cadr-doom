@@ -25,11 +25,19 @@ upper case, as Doom does). Each is scaled as the view scales Doom's
   cut the letters in half; a lower one merged them with their shadows.
   The small font's strokes are a pixel or two wide, and at that share
   its letters ran together; they are white above half the brightest.
+* Every picture but the title has a halo: a mask of the pixels within
+  2 of its letters' (a 5x5 square without its corners), on a box 2
+  larger on each side. The guest draws the halo black (`ALU-IOR`) and
+  then the letters white (`ALU-ANDCA`), so the words read on the title's
+  dither and on the view, and the rest of their box shows what is
+  under it.
 
 `front.pic` has the map file's format (`DOOM-FRONT`, the tables
-`*FR-WIDTH*`, `*FR-HEIGHT*`, `*FR-LEFT*`, `*FR-TOP*`, `*FR-START*`,
-`*FR-BITS*`, a checksum) and carries Freedoom's licence as comments.
-`FRONT-LOAD` checks every size and start before using any. The
+`*FR-WIDTH*`, `*FR-HEIGHT*`, `*FR-LEFT*`, `*FR-TOP*`, `*FR-HALO*` (the
+halo's width, 0 for none), `*FR-START*`, `*FR-BITS*` (each picture's
+letters' rows, then its halo's), a checksum) and carries Freedoom's
+licence as comments. `FRONT-LOAD` checks every size, halo (at most 4)
+and start before using any. The
 pictures are in a fixed order, `*FRONT-NAMES*` in `lisp/menu.lisp` and
 `Front::NAMES` in `tools/front.rb`; a test checks that the two agree.
 
@@ -59,9 +67,11 @@ player's sector comes from the move's own check, `*P-SECTOR*`).
 
 Doom's main menu without Load Game and Save Game: New Game, Options,
 Read This! and Quit Game, at Doom's places, with the skull blinking
-every 8 tics beside the chosen item. Pictures are drawn opaque (their
-box black first), so over a paused game the words stay readable on the
-view's lines.
+every 8 tics beside the chosen item. The words' halos keep them
+readable over the title and over a paused game's lines alike. Each
+blink first draws the background again under both skulls' boxes (the
+title's bits, or the paused game's view), so the skull never leaves a
+black box behind.
 
 * **New Game** opens the skill menu, Hurt me plenty chosen; Nightmare!
   asks first, as Doom does. There is one episode, so no episode menu.

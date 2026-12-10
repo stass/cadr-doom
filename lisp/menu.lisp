@@ -10,8 +10,11 @@
 ;;; scaled to 768x576 (12/5 across, 72/25 down), and the pictures come
 ;;; scaled the same way, so a picture Doom puts at (X,Y) is drawn at
 ;;; (DOOM-X X), (DOOM-Y Y) less its scaled offsets. A picture's bits are
-;;; white; drawing one clears the screen's bits under them (ALU-ANDCA) on
-;;; black, and an opaque one blacks its box first.
+;;; white: drawing one clears the screen's bits under them (ALU-ANDCA) on
+;;; black. Every picture but the title has a halo, a mask of the pixels
+;;; within *FR-HALO* of its letters, drawn black (ALU-IOR) first: the
+;;; letters read on the title's dither and on the view, and the rest of
+;;; the picture's box shows what is under it.
 ;;;
 ;;; The menus run between frames of play, never inside one: play stops
 ;;; (PLAY-LOOP returns) when the menu key is typed, and goes on afresh
@@ -37,27 +40,32 @@ font's characters 33 to 95 follow them.")
   (or (find-position-in-list name *front-names*) (ferror nil "No front picture ~S" name)))
 
 (defvar *fr-width*) (defvar *fr-height*) (defvar *fr-left*) (defvar *fr-top*)
-(defvar *fr-start*) (defvar *fr-bits*)
-(defconst *front-tables* '(*fr-width* *fr-height* *fr-left* *fr-top* *fr-start* *fr-bits*))
+(defvar *fr-halo*) (defvar *fr-start*) (defvar *fr-bits*)
+(defconst *front-tables* '(*fr-width* *fr-height* *fr-left* *fr-top* *fr-halo* *fr-start* *fr-bits*))
 ;;; *FRONT-IMAGE* (declared in lisp/sprites.lisp): per picture, its bit array.
+(defvar *front-mask* nil "Per picture, its halo's bit array, or NIL for none.")
+(defconst *max-halo* 4 "The widest halo a front file may give.")
 
 (defun check-front-tables (tables)
   "Check the front file's TABLES: a picture each of *FRONT-COUNT*, none
-larger than the view, each one's bits following the last's to the end.
-Signal an error otherwise."
-  (let ((widths (nth 0 tables)) (heights (nth 1 tables)) (starts (nth 4 tables)) (bits (nth 5 tables)))
+larger than the view, no halo wider than *MAX-HALO*, each one's bits
+(its letters', then its halo's) following the last's to the end. Signal
+an error otherwise."
+  (let ((widths (nth 0 tables)) (heights (nth 1 tables)) (halos (nth 4 tables))
+        (starts (nth 5 tables)) (bits (nth 6 tables)))
     (unless (and (= (array-length widths) *front-count*) (= (array-length heights) *front-count*)
-                 (= (array-length (nth 2 tables)) *front-count*)
-                 (= (array-length (nth 3 tables)) *front-count*) (= (array-length starts) *front-count*))
+                 (= (array-length (nth 2 tables)) *front-count*) (= (array-length (nth 3 tables)) *front-count*)
+                 (= (array-length halos) *front-count*) (= (array-length starts) *front-count*))
       (ferror nil "Front file: not ~D pictures" *front-count*))
     (do ((i 0 (1+ i)) (next 0)) ((>= i *front-count*)
                                  (unless (= next (array-length bits))
                                    (ferror nil "Front file: picture bits do not add up")))
-      (let ((w (aref widths i)) (h (aref heights i)))
+      (let ((w (aref widths i)) (h (aref heights i)) (halo (aref halos i)))
         (unless (and (> w 0) (<= w *screen-width*) (> h 0) (<= h (* *view-height* *pixel*))
-                     (= (aref starts i) next))
+                     (>= halo 0) (<= halo *max-halo*) (= (aref starts i) next))
           (ferror nil "Front file: picture ~D out of range" i))
-        (setq next (+ next (* h (truncate (+ w 15) 16))))))))
+        (setq next (+ next (* h (truncate (+ w 15) 16))
+                      (if (zerop halo) 0 (* (+ h halo halo) (truncate (+ w halo halo 15) 16)))))))))
 
 (defun front-load (file)
   "Load the front FILE written by tools/wad2front: read every table, check
@@ -75,13 +83,17 @@ them and the file's sum, and only then replace the pictures loaded before."
           (if (not (= (logand sum 131071) (aref (read-table s (quote *checksum*)) 0)))
               (ferror nil "Front file: numbers sum to ~D, not the file's checksum" sum)))))
     (check-front-tables tables)
-    (setq *front-image* nil)
+    (setq *front-image* nil *front-mask* nil)
     (mapc (function set) *front-tables* tables))
-  (let ((images (make-array *front-count*)) (rows-first (rows-first-p)))
+  (let ((images (make-array *front-count*)) (masks (make-array *front-count*)) (rows-first (rows-first-p)))
     (dotimes (i *front-count*)
-      (aset (expand-image *fr-bits* (aref *fr-start* i) (aref *fr-width* i) (aref *fr-height* i) rows-first 1)
-            images i))
-    (setq *front-image* images *front-rows-first* rows-first)))
+      (let ((w (aref *fr-width* i)) (h (aref *fr-height* i)) (halo (aref *fr-halo* i)) (start (aref *fr-start* i)))
+        (aset (expand-image *fr-bits* start w h rows-first 1) images i)
+        (unless (zerop halo)
+          (aset (expand-image *fr-bits* (+ start (* h (truncate (+ w 15) 16))) (+ w halo halo) (+ h halo halo)
+                              rows-first 1)
+                masks i))))
+    (setq *front-mask* masks *front-image* images *front-rows-first* rows-first)))
 
 ;;; Drawing
 
@@ -90,25 +102,38 @@ them and the file's sum, and only then replace the pictures loaded before."
 
 (defvar *front-rows-first* nil "ROWS-FIRST-P, when the pictures were loaded.")
 
-(defcompiled front-blit (p x y to &optional opaque)
-  "Draw picture P white with its corner at X, Y of TO: the play window, or
-a bit array such as the view buffer's. OPAQUE (on the window only)
-blacks its box first. The picture is clipped to TO."
-  (let* ((width (if (arrayp to) (array-dimension-n (if *front-rows-first* 2 1) to) (tv:sheet-inside-width to)))
-         (height (if (arrayp to) (array-dimension-n (if *front-rows-first* 1 2) to) (tv:sheet-inside-height to)))
-         (x0 (max x 0)) (y0 (max y 0))
-         (x1 (min (+ x (aref *fr-width* p)) width)) (y1 (min (+ y (aref *fr-height* p)) height))
-         (image (aref *front-image* p)))
-    (when (and (< x0 x1) (< y0 y1))
-      (cond ((arrayp to)
-             (bitblt tv:alu-andca (- x1 x0) (- y1 y0) image (- x0 x) (- y0 y) to x0 y0))
-            (t
-             (if opaque (tv:prepare-sheet (to) (sys:%draw-rectangle (- x1 x0) (- y1 y0) x0 y0 tv:alu-ior to)))
-             (send to ':bitblt tv:alu-andca (- x1 x0) (- y1 y0) image (- x0 x) (- y0 y) x0 y0))))))
+(defcompiled to-width (to)
+  "The width of TO, the play window or a bit array."
+  (if (arrayp to) (array-dimension-n (if *front-rows-first* 2 1) to) (tv:sheet-inside-width to)))
 
-(defun front-picture (p x y &optional opaque)
+(defcompiled to-height (to)
+  "The height of TO, the play window or a bit array."
+  (if (arrayp to) (array-dimension-n (if *front-rows-first* 1 2) to) (tv:sheet-inside-height to)))
+
+(defcompiled blit-clipped (alu image width height x y to cx0 cy0 cx1 cy1)
+  "BITBLT with ALU the WIDTH x HEIGHT bit array IMAGE with its corner at
+X, Y of TO (as FRONT-BLIT), clipped to the box from CX0, CY0 to CX1, CY1,
+which lies within TO."
+  (let ((x0 (max x cx0)) (y0 (max y cy0)) (x1 (min (+ x width) cx1)) (y1 (min (+ y height) cy1)))
+    (when (and (< x0 x1) (< y0 y1))
+      (if (arrayp to)
+          (bitblt alu (- x1 x0) (- y1 y0) image (- x0 x) (- y0 y) to x0 y0)
+          (send to ':bitblt alu (- x1 x0) (- y1 y0) image (- x0 x) (- y0 y) x0 y0)))))
+
+(defcompiled front-blit (p x y to)
+  "Draw picture P with its corner at X, Y of TO, the play window or a bit
+array such as the view buffer's: its halo black, then its letters white.
+The rest of its box is left as it was. Clipped to TO."
+  (let ((w (aref *fr-width* p)) (h (aref *fr-height* p)) (halo (aref *fr-halo* p))
+        (tw (to-width to)) (th (to-height to)))
+    (unless (zerop halo)
+      (blit-clipped tv:alu-ior (aref *front-mask* p) (+ w halo halo) (+ h halo halo) (- x halo) (- y halo)
+                    to 0 0 tw th))
+    (blit-clipped tv:alu-andca (aref *front-image* p) w h x y to 0 0 tw th)))
+
+(defun front-picture (p x y)
   "V_DrawPatch: picture P at Doom's (X,Y) on the play window."
-  (front-blit p (- (doom-x x) (aref *fr-left* p)) (- (doom-y y) (aref *fr-top* p)) *play-window* opaque))
+  (front-blit p (- (doom-x x) (aref *fr-left* p)) (- (doom-y y) (aref *fr-top* p)) *play-window*))
 
 (defun picture-width (p) "P's width in Doom's pixels." (truncate (* (aref *fr-width* p) 5) 12))
 
@@ -195,15 +220,33 @@ other key."
 
 (defvar *menu-in-game* nil "True while the menu is over a paused game.")
 
-(defun front-background ()
-  "Draw what the menu stands on: the paused game's last view, or the title."
+(defmacro front-view-right () `(+ *view-left* *screen-width*))
+(defmacro front-view-bottom () `(+ *view-top* (* *view-height* *pixel*)))
+
+(defun front-background (&optional (x0 *view-left*) (y0 *view-top*) (x1 (front-view-right)) (y1 (front-view-bottom)))
+  "Draw what the menu stands on, the paused game's last view or the
+title, in the box from X0, Y0 to X1, Y1 of the play window: the whole
+view by default. The box lies within the view."
   (cond (*menu-in-game*
-         (send *play-window* ':bitblt tv:alu-seta *screen-width* (* *view-height* *pixel*)
-               *buffer-array* 0 0 *view-left* *view-top*))
+         (blit-clipped tv:alu-seta *buffer-array* *screen-width* (* *view-height* *pixel*)
+                       *view-left* *view-top* *play-window* x0 y0 x1 y1))
         (t (tv:prepare-sheet (*play-window*)
-             (sys:%draw-rectangle *screen-width* (* *view-height* *pixel*) *view-left* *view-top*
-                                  tv:alu-ior *play-window*))
-           (front-picture (pic titlepic) 0 0))))
+             (sys:%draw-rectangle (- x1 x0) (- y1 y0) x0 y0 tv:alu-ior *play-window*))
+           (let ((p (pic titlepic)))
+             (blit-clipped tv:alu-andca (aref *front-image* p) (aref *fr-width* p) (aref *fr-height* p)
+                           (- (doom-x 0) (aref *fr-left* p)) (- (doom-y 0) (aref *fr-top* p))
+                           *play-window* x0 y0 x1 y1)))))
+
+(defun front-uncover (p x y)
+  "Draw the background again under picture P and its halo as FRONT-PICTURE
+places it at Doom's (X,Y): what the blinking skull covered."
+  (let* ((halo (aref *fr-halo* p))
+         (left (- (doom-x x) (aref *fr-left* p) halo)) (top (- (doom-y y) (aref *fr-top* p) halo))
+         (x0 (max left *view-left*)) (y0 (max top *view-top*))
+         (x1 (min (+ left (aref *fr-width* p) halo halo) (front-view-right)))
+         (y1 (min (+ top (aref *fr-height* p) halo halo) (front-view-bottom))))
+    (when (and (< x0 x1) (< y0 y1))
+      (front-background x0 y0 x1 y1))))
 
 (defun title-screen ()
   "D_PageDrawer with the title: show it until a key is typed."
@@ -230,17 +273,21 @@ other key."
   (front-background)
   (let ((m (cdr (assq menu *menus*))))
     (dolist (title (menu-titles m))
-      (front-picture (find-position-in-list (first title) *front-names*) (second title) (third title) t))
+      (front-picture (find-position-in-list (first title) *front-names*) (second title) (third title)))
     (do ((items (menu-items m) (cdr items)) (y (menu-y m) (+ y 16))) ((null items))
-      (front-picture (find-position-in-list (car items) *front-names*) (menu-x m) y t))
+      (front-picture (find-position-in-list (car items) *front-names*) (menu-x m) y))
     (when (eq menu 'options)
-      (front-picture (if *messages-on* (pic m_msgon) (pic m_msgoff)) (+ (menu-x m) 120) (+ (menu-y m) 16) t))
+      (front-picture (if *messages-on* (pic m_msgon) (pic m_msgoff)) (+ (menu-x m) 120) (+ (menu-y m) 16)))
     (draw-skull menu item nil)))
 
 (defun draw-skull (menu item lit)
-  "The skull by ITEM of MENU: M_SKULL2 when LIT, else M_SKULL1."
-  (let ((m (cdr (assq menu *menus*))))
-    (front-picture (if lit (pic m_skull2) (pic m_skull1)) (- (menu-x m) 32) (+ (menu-y m) -5 (* 16 item)) t)))
+  "The skull by ITEM of MENU: M_SKULL2 when LIT, else M_SKULL1, on the
+background uncovered from under either. Nothing else of the menu lies
+under the skulls' boxes (their halos included) at *MENUS*' places."
+  (let* ((m (cdr (assq menu *menus*))) (x (- (menu-x m) 32)) (y (+ (menu-y m) -5 (* 16 item))))
+    (front-uncover (pic m_skull1) x y)
+    (front-uncover (pic m_skull2) x y)
+    (front-picture (if lit (pic m_skull2) (pic m_skull1)) x y)))
 
 (defconst *help-lines*
   '("KEYS" ""

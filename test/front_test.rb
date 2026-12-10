@@ -47,6 +47,30 @@ class FrontTest < Minitest::Test
     assert text.end_with?("*CHECKSUM* #{Wad.encode(1)}\n#{Wad.encode(8)}\n")
   end
 
+  def test_halo_covers_the_letters_and_reaches_its_width_as_a_disc
+    dot = Array.new(7) { |y| Array.new(7) { |x| x == 3 && y == 3 } }
+    mask = Front.halo(picture(dot), width: 2)
+    assert_equal [11, 11, 2, 2], [mask.width, mask.height, mask.left, mask.top]
+    reached = mask.pixels.each_with_index.flat_map { |row, y| row.each_index.select { row[_1] }.map { [_1 - 5, y - 5] } }
+    assert_equal 21, reached.size
+    assert(reached.all? { |dx, dy| dx * dx + dy * dy <= 5 })
+    refute mask.pixels[3][3], "a square's corner is left out"
+  end
+
+  def test_halo_leaves_the_rest_of_the_box_transparent
+    letters = [[true, false, false, false, false, false, false, false]]
+    mask = Front.halo(picture(letters), width: 1)
+    assert_equal [true, true, true, false, false, false, false, false, false, false], mask.pixels[1]
+    assert_equal 3 * 3, mask.pixels.flatten.count(true)
+  end
+
+  def test_tables_put_a_pictures_halo_after_its_letters
+    t = Front.tables([picture([[true]]), picture([[true]])], halos: [0, 1])
+    assert_equal [0, 1], t[:fr_halo]
+    assert_equal [0, 1], t[:fr_start]
+    assert_equal [0x8000, 0x8000, 0xE000, 0xE000, 0xE000], t[:fr_bits]
+  end
+
   def test_unprintable_source_names_are_refused
     assert_raises(Wad::Error) { Front.encode({}, "a\nb", nil) }
   end

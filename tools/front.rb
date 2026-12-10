@@ -16,11 +16,17 @@ require_relative "sprites"
 # range); the words, bright on a dark shadow, are white where they are
 # brighter than INK of the picture's brightest, and the small font's
 # letters, whose strokes are thinner, where brighter than FONT_INK.
+#
+# Every picture but the title also has a halo: a mask of the pixels
+# within HALO of a letter, on a box HALO larger on each side. The guest
+# draws the mask black and then the letters white, so the letters read on
+# the title's dither and the rest of the picture's box stays transparent.
 module Front
   SCALE = 2.4
   INK = 0.22
   FONT_INK = 0.5
   GAMMA = 0.8
+  HALO = 2
   BAYER = [[0, 32, 8, 40, 2, 34, 10, 42], [48, 16, 56, 24, 50, 18, 58, 26],
            [12, 44, 4, 36, 14, 46, 6, 38], [60, 28, 52, 20, 62, 30, 54, 22],
            [3, 35, 11, 43, 1, 33, 9, 41], [51, 19, 59, 27, 49, 17, 57, 25],
@@ -53,7 +59,7 @@ module Front
       else ink(picture, share: name.start_with?("STCFN") ? FONT_INK : INK)
       end
     end
-    encode(tables(images), source, notice)
+    encode(tables(images, halos: NAMES.map { DITHERED.include?(_1) ? 0 : HALO }), source, notice)
   end
 
   # PICTURE's rows of bits: an ordered dither of its brightness, stretched
@@ -78,13 +84,33 @@ module Front
     picture.with(pixels: picture.pixels.map { |row| row.map { !_1.nil? && _1 > high * share } })
   end
 
-  # The tables: per picture its size, its offsets (scaled) and where its
-  # rows start in FR_BITS, each row in numbers of Sprites::ROW_BITS bits.
-  def tables(images)
-    words = images.map { |image| image.pixels.flat_map { Sprites.row_words(_1) } }
+  # The halo of PICTURE's letters (bits): a picture WIDTH larger on each
+  # side, true where a letter's pixel is within WIDTH of it, false
+  # elsewhere, however large the letters' box. "Within" is a distance
+  # squared up to WIDTH squared plus 1: for 2 that is a 5x5 square
+  # without its corners, for 1 the whole 3x3 square.
+  def halo(picture, width: HALO)
+    reach = (-width..width).to_a.product((-width..width).to_a).select { |dx, dy| dx * dx + dy * dy <= width * width + 1 }
+    letters = picture.pixels.each_with_index.flat_map { |row, y| row.each_index.select { row[_1] }.map { [_1, y] } }.to_set
+    rows = Array.new(picture.height + 2 * width) do |y|
+      Array.new(picture.width + 2 * width) do |x|
+        reach.any? { |dx, dy| letters.include?([x - width + dx, y - width + dy]) }
+      end
+    end
+    picture.with(width: picture.width + 2 * width, height: picture.height + 2 * width,
+                 left: picture.left + width, top: picture.top + width, pixels: rows)
+  end
+
+  # The tables: per picture its size, its offsets (scaled), its halo's
+  # width (0 for none) and where its rows start in FR_BITS: its letters'
+  # rows, then its halo's, each row in numbers of Sprites::ROW_BITS bits.
+  def tables(images, halos: Array.new(images.size, 0))
+    words = images.zip(halos).map do |image, width|
+      [image, (halo(image, width:) if width.positive?)].compact.flat_map { |picture| picture.pixels.flat_map { Sprites.row_words(_1) } }
+    end
     {
       fr_width: images.map(&:width), fr_height: images.map(&:height),
-      fr_left: images.map(&:left), fr_top: images.map(&:top),
+      fr_left: images.map(&:left), fr_top: images.map(&:top), fr_halo: halos,
       fr_start: words.map(&:size).each_with_object([0]) { |n, starts| starts << (starts.last + n) }[0...-1],
       fr_bits: words.flatten
     }
