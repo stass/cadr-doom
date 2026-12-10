@@ -199,6 +199,12 @@ its subsector into a nearer one is not clipped by the walls drawn
 between them; and a thing in a subsector the walk does not reach is not
 drawn.
 
+At most 64 things are listed a frame, as Doom's 64 vissprites. A thing
+whose columns all lie behind one solid wall drawn so far would draw
+nothing; it is not listed, so unlike Doom it does not count toward the
+64 nor take room in the pool of copied clips (8 192 columns), and a
+view that reaches either limit shows things Doom would drop.
+
 The pistol (and for 7 tics after a shot its flash) is drawn last, at
 the bottom of the view where `R_DrawPSprite` puts it on Doom's view.
 Under the view is Doom's status bar (`st_stuff.c`), 768 by 92 screen

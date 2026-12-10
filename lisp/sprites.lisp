@@ -211,8 +211,8 @@ loaded before; the walk then draws things."
 (defvar *vs-depth* (make-array *max-vissprites*))
 (defvar *vs-clip* (make-array *max-vissprites*) "Where its columns start in the pools.")
 (defvar *clip-used* 0)
-(defvar *clip-top* (make-array *clip-pool-size*) "Per column, its first open row.")
-(defvar *clip-bottom* (make-array *clip-pool-size*) "Per column, its last open row.")
+(defvar *clip-top* (make-array *clip-pool-size*) "Per column, its ceiling clip: the last row closed above.")
+(defvar *clip-bottom* (make-array *clip-pool-size*) "Per column, its floor clip: the first row closed below.")
 
 (defcompiled clear-sprites ()
   "R_ClearSprites: no vissprites yet; list each thing in its subsector."
@@ -237,7 +237,10 @@ loaded before; the walk then draws things."
 
 (defcompiled project-sprite (th)
   "R_ProjectSprite: make TH a vissprite if it stands ahead, has a picture
-and some of it falls on the view; take a copy of its columns' open rows."
+and some of it falls on the view; take a copy of its columns' clips. A
+thing whose columns all lie in one solid wall's range drawn so far
+would draw nothing: it is skipped, and does not count toward the
+*MAX-VISSPRITES* limit."
   (let* ((dx (- (aref *th-x* th) *view-x*)) (dy (- (aref *th-y* th) *view-y*))
          (z (view-depth dx dy))
          (type (aref *th-type* th))
@@ -258,7 +261,11 @@ and some of it falls on the view; take a copy of its columns' open rows."
              (x1 (if (minusp left) 0 (truncate left *column-width*)))
              (x2 (if (minusp right) -1 (min (truncate right *column-width*) (1- *view-width*))))
              (used *clip-used*))
-        (when (and (<= x1 x2) (<= (+ used (- x2 x1) 1) *clip-pool-size*))
+        (when (and (<= x1 x2) (<= (+ used (- x2 x1) 1) *clip-pool-size*)
+                   ;; Not when one solid wall drawn so far closes all its columns:
+                   ;; they lie in one range of solidsegs.
+                   (not (let ((k (find-post x1)))
+                          (and (>= x1 (aref *solid-first* k)) (<= x2 (aref *solid-last* k))))))
           (let ((vs *vs-count*) (cclip *ceiling-clip*) (fclip *floor-clip*)
                 (tops *clip-top*) (bottoms *clip-bottom*))
             (aset image *vs-image* vs) (aset x1 *vs-x1* vs) (aset x2 *vs-x2* vs)
@@ -266,18 +273,18 @@ and some of it falls on the view; take a copy of its columns' open rows."
             (aset (- (- *center-y* (truncate (* (- (aref *th-z* th) *view-z*) *focal-y*) z))
                      (aref *image-top* image))
                   *vs-top* vs)
-            (do ((x x1 (1+ x)) (i used (1+ i))) ((> x x2))
-              (aset (1+ (aref cclip x)) tops i)
-              (aset (1- (aref fclip x)) bottoms i))
+            (copy-array-portion cclip x1 (1+ x2) tops used (+ used (- x2 x1) 1))
+            (copy-array-portion fclip x1 (1+ x2) bottoms used (+ used (- x2 x1) 1))
             ;; A solid wall drawn so far closes its columns: they are in
             ;; solidsegs, and their clip values were left as they were.
+            ;; Clips past both ends of the view close them here.
             ;; (The ranges end at *SOLID-END*: a wall reaching the right
             ;; edge absorbs the sentinel there, as in Doom.)
-            (let ((sf *solid-first*) (sl *solid-last*) (closed-top (1+ *view-height*)))
+            (let ((sf *solid-first*) (sl *solid-last*) (closed-top *view-height*))
               (do ((k (find-post x1) (1+ k))) ((or (>= k *solid-end*) (> (aref sf k) x2)))
                 (do ((x (max x1 (aref sf k)) (1+ x)) (end (min x2 (aref sl k)))) ((> x end))
                   (aset closed-top tops (+ used (- x x1)))
-                  (aset -2 bottoms (+ used (- x x1))))))
+                  (aset -1 bottoms (+ used (- x x1))))))
             (setq *clip-used* (+ used (- x2 x1) 1) *vs-count* (1+ vs))))))))
 
 (defcompiled add-sprites (ss)
@@ -297,8 +304,9 @@ black, its outline white."
     (bitblt tv:alu-andca w h (aref *image-outline* image) sx sy buffer h0 dy)))
 
 (defcompiled draw-vissprite (vs)
-  "Draw vissprite VS inside the open rows its columns had, a BITBLT per
-run of columns with the same open rows."
+  "Draw vissprite VS inside the open rows its columns had (strictly
+between the clips taken), a BITBLT per run of columns with the same
+clips."
   (let* ((image (aref *vs-image* vs)) (left (aref *vs-left* vs)) (top (aref *vs-top* vs))
          (bottom (+ top (aref *image-height* image) -1))
          (right (+ left (* *pixel* (aref *image-width* image)) -1))
@@ -310,7 +318,7 @@ run of columns with the same open rows."
                     (not (= ct (aref tops (+ base end 1))))
                     (not (= cb (aref bottoms (+ base end 1))))))
           (setq end (1+ end)))
-        (let ((r0 (max top ct)) (r1 (min bottom cb)))
+        (let ((r0 (max top (1+ ct))) (r1 (min bottom (1- cb))))
           (if (<= r0 r1)
               (blit-image image (max left (* x *column-width*))
                           (min right (+ (* end *column-width*) *column-width* -1))
