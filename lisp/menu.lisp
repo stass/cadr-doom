@@ -70,15 +70,17 @@ an error otherwise."
                       (if (zerop halo) 0 (* (+ h halo halo) (truncate (+ w halo halo 15) 16)))))))))
 
 (defvar *front-rows-first* nil "ROWS-FIRST-P, when the pictures were loaded.")
+(defvar *front-notice* nil "The front file's opening comment lines: Freedoom's notice.")
 
 (defun front-load (file)
   "Load the front FILE written by tools/wad2front: read every table, check
 them and the file's sum, and only then replace the pictures loaded before."
   (setq *load-sum* 0)
-  (let ((tables nil))
+  (let ((tables nil) (notice nil))
     (with-open-file (s file)
       (let ((line (send s ':line-in)))
         (do () ((not (and (plusp (string-length line)) (= (aref line 0) 59)))) ; ;
+          (push line notice)
           (setq line (send s ':line-in)))
         (if (not (string-equal line "DOOM-FRONT"))
             (ferror nil "Front file: expected DOOM-FRONT, found ~S" line))
@@ -87,7 +89,7 @@ them and the file's sum, and only then replace the pictures loaded before."
           (if (not (= (logand sum 131071) (aref (read-table s (quote *checksum*)) 0)))
               (ferror nil "Front file: numbers sum to ~D, not the file's checksum" sum)))))
     (check-front-tables tables)
-    (setq *front-image* nil *front-mask* nil)
+    (setq *front-image* nil *front-mask* nil *front-notice* (format nil "~{~A~%~}" (reverse notice)))
     (mapc (function set) *front-tables* tables))
   (let ((images (make-array *front-count*)) (masks (make-array *front-count*)) (rows-first (rows-first-p)))
     (dotimes (i *front-count*)
@@ -98,6 +100,29 @@ them and the file's sum, and only then replace the pictures loaded before."
                               rows-first 1)
                 masks i))))
     (setq *front-mask* masks *front-image* images *front-rows-first* rows-first)))
+
+;;; Saved pictures. Reading front.pic and building its bit arrays is most
+;;; of the game's load; tools/compile-qfasl does it once, headless, and
+;;; saves the result (FRONT-SAVE) to front.qfasl, which FRONT-RESTORE loads.
+
+(defconst *front-state*
+  '(*front-notice* *fr-width* *fr-height* *fr-left* *fr-top* *fr-halo*
+    *front-image* *front-mask* *front-rows-first*)
+  "What FRONT-LOAD leaves that the game reads, which FRONT-SAVE writes.
+The notice comes first, so that it opens the file it is saved to.")
+
+(defun front-save (file)
+  "Write the QFASL file FILE, which sets the variables of *FRONT-STATE* to
+their values now, as FRONT-LOAD left them."
+  (compiler:dump-forms-to-file
+    file (mapcar (function (lambda (var) `(setq ,var ',(symeval var)))) *front-state*)))
+
+(defun front-restore (saved file)
+  "Load the front pictures from SAVED, a file FRONT-SAVE wrote, or, when
+there is none or its bit arrays' subscripts are the other way round from
+this machine's (ROWS-FIRST-P), from the front FILE (FRONT-LOAD)."
+  (unless (and (load saved ':if-does-not-exist nil) (eq *front-rows-first* (rows-first-p)))
+    (front-load file)))
 
 ;;; Drawing
 

@@ -37,7 +37,20 @@ upper case, as Doom does). Each is scaled as the view scales Doom's
 halo's width, 0 for none), `*FR-START*`, `*FR-BITS*` (each picture's
 letters' rows, then its halo's), a checksum) and carries Freedoom's
 licence as comments. `FRONT-LOAD` checks every size, halo (at most 4)
-and start before using any. The
+and start before using any. Reading the file and building each
+picture's bit array take most of the game's load, so
+`tools/compile-qfasl` does it once, headless, and saves the result with
+`FRONT-SAVE` (System 100's `COMPILER:DUMP-FORMS-TO-FILE`) to
+`front.qfasl`: the variables of `*FRONT-STATE*`, the notice first.
+`doom.lisp` loads the pictures with `FRONT-RESTORE`, from `front.qfasl`
+when it is uploaded and `front.pic` otherwise. The saved bit arrays
+take their subscripts in the order of the machine that saved them
+(`ROWS-FIRST-P`, which follows the screen's array). The page runs the
+same System 100 world as `compile-qfasl`, so the order is the same
+there; on a machine where it differs `FRONT-RESTORE` reads `front.pic`
+instead. `FRONT-RESTORE` does not compare `front.qfasl` with
+`front.pic`: uploading a new `front.pic` by hand means uploading the
+`front.qfasl` made from it too, or none. The
 pictures are in a fixed order, `*FRONT-NAMES*` in `lisp/menu.lisp` and
 `Front::NAMES` in `tools/front.rb`; a test checks that the two agree.
 

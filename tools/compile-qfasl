@@ -2,64 +2,146 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Stanislav Sedov <stas@deglitch.com>
 #
-# usage: compile-qfasl OUTDIR
+# usage: compile-qfasl FRONT OUTDIR
 #
 # Compiles the files lisp/doom.lisp loads (render, world, things,
 # sprites, play, menu, level) to QFASL files on the emulated CADR,
 # headless (tools/run-on-lispm), and writes NAME.qfasl for each into
-# OUTDIR, with SOURCES.sha256 holding the SHA-256 of each NAME.lisp
-# compiled, which tools/web-bundle checks against lisp/.
+# OUTDIR, and front.qfasl, the front pictures FRONT (a front.pic made by
+# tools/wad2front) as FRONT-LOAD leaves them; SOURCES.sha256 holds the
+# SHA-256 of each NAME.lisp compiled and of FRONT, which tools/web-bundle
+# checks against lisp/ and the front.pic it bundles.
 #
-# The guest compiles each file with COMPILER:QC-FILE into OZ: /download/,
-# then loads its source, so that the next file compiles with the macros,
-# structures and variables the earlier ones define, in the order
-# doom.lisp loads them. Each output must begin with the QFASL check,
-# 143150 and 71660 octal; a run that stops short of writing every file
-# fails, and the run's screen shows why. The tool prints the compiler's
-# warnings and fails on any that reports an error.
+# The guest compiles each file with COMPILER:QC-FILE, in the order
+# doom.lisp loads them, each in a run of its own after loading the QFASL
+# files of those before it; then it loads FRONT with the compiled program
+# and saves the result (FRONT-SAVE). Each output must begin with the
+# QFASL check, 143150 and 71660 octal; a run that stops short of writing
+# its file fails, and the run's screen shows why. The tool prints the
+# compiler's warnings and fails on any that reports an error.
+#
+# A last run loads the game as the page does, doom.lisp without its last
+# form (DOOM-MAIN), from the QFASL files alone, and prints how many
+# macroinstructions that took. It fails on a warning that a file was
+# compiled with a different version of a macro, and its front state
+# must have the digests (tools/front-digest.lisp) of the state saved.
 set -eu
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 SCRATCH=${DOOM_SCRATCH:-$REPO/scratch}
-[ $# -eq 1 ] || { echo "usage: compile-qfasl OUTDIR" >&2; exit 2; }
-out=$1
+[ $# -eq 2 ] || { echo "usage: compile-qfasl FRONT OUTDIR" >&2; exit 2; }
+front=$1 out=$2
+# The guest opens it as OZ: /upload/front.pic.
+[ "$(basename "$front")" = front.pic ] && [ -f "$front" ] ||
+  { echo "compile-qfasl: FRONT must be a file named front.pic" >&2; exit 2; }
 # The typeless loads in doom.lisp, outside comments.
 names=$(grep -v '^[[:space:]]*;' "$REPO/lisp/doom.lisp" |
   sed -n 's|^(load "OZ: //upload//\([a-z0-9-]*\)")$|\1|p')
 [ -n "$names" ] || { echo "compile-qfasl: no loads in lisp/doom.lisp" >&2; exit 1; }
 mkdir -p "$SCRATCH/runs"
 work=$(mktemp -d "$SCRATCH/runs/compile.XXXXXX")
-driver=$work/compile-all.lisp
-{
-  echo ';;; -*- Mode:LISP; Package:USER; Base:10 -*-'
-  echo '(with-open-file (log "OZ: //download//compile.log" (quote :direction) (quote :output))'
-  echo '  (let ((standard-output log) (error-output log))'
-  echo '    (dolist (name (quote ('
-  for n in $names; do echo "      \"$n\""; done
-  echo '      )))'
-  echo '      (compiler:qc-file (string-append "OZ: //upload//" name ".lisp")'
-  echo '                        (string-append "OZ: //download//" name ".qfasl"))'
-  echo '      (load (string-append "OZ: //upload//" name ".lisp")))))'
-} > "$driver"
-set --
-for n in $names; do set -- "$@" -u "$REPO/lisp/$n.lisp"; done
-run=$("$REPO/tools/run-on-lispm" -b 1000000000 "$@" "$driver" '(sys:%halt)' | tail -n 1)
-log=$run/download/compile.log
-[ -f "$log" ] || { echo "compile-qfasl: no compile.log; see $run/screen.png" >&2; exit 1; }
-# The compiler's warnings; one that says Error (a macro that failed to
-# expand, say) means compiled code that would fail at run time.
-cat "$log"; echo
-! grep -q 'Error' "$log" || { echo "compile-qfasl: the compiler reported errors; see $log" >&2; exit 1; }
-mkdir -p "$out"
+mkdir "$work/qfasl"
+
+fail() { echo "compile-qfasl: $*" >&2; exit 1; }
+
+# guest NAME BOUNDARIES [run-on-lispm options]: writes the Lisp forms on
+# standard input to NAME.lisp, runs it on the machine until it halts or
+# for BOUNDARIES, and prints the run's directory.
+guest() {
+  file=$work/$1.lisp boundaries=$2
+  shift 2
+  { echo ';;; -*- Mode:LISP; Package:USER; Base:10 -*-'; cat; } > "$file"
+  "$REPO/tools/run-on-lispm" -b "$boundaries" "$@" "$file" '(sys:%halt)' | tail -n 1
+}
+
+# The QFASL check: the first two 16-bit elements, low byte first.
+check_qfasl() {
+  [ -f "$1" ] || fail "no $1; see $(dirname "$(dirname "$1")")/screen.png"
+  [ "$(od -An -tx1 -N4 "$1" | tr -d ' \n')" = "68c6b073" ] || fail "$1 does not begin as a QFASL file"
+}
+
+# Writes the forms that load the program files made so far, from
+# their QFASL files, each without a type as doom.lisp loads it.
+load_compiled() { for p in $compiled; do echo "(load \"OZ: //upload//$p\")"; done; }
+
+# Uploads, as run-on-lispm options, the QFASL files made so far.
+compiled=
+upload_compiled() { for p in $compiled; do printf ' -u %s' "$work/qfasl/$p.qfasl"; done; }
+
+# Each file in its own run: one that loads the earlier files' QFASL files,
+# so that it compiles with the macros, structures and variables they
+# define as the page loads them, and then compiles it with
+# COMPILER:QC-FILE into OZ: /download/. (The guest cannot read back what
+# it writes to /download/, hence a run each.) The compiler's warnings
+# go to the log; one that says Error (a macro that failed to expand, say)
+# means compiled code that would fail at run time. The loads stay
+# outside the log's binding: with them inside it, compiling menu.lisp
+# recursed without end (why is not known), and
+# the last run checks what loading prints anyway.
 for n in $names; do
-  f=$run/download/$n.qfasl
-  [ -f "$f" ] || { echo "compile-qfasl: no $n.qfasl; see $run/screen.png" >&2; exit 1; }
-  # The QFASL check: the first two 16-bit elements, low byte first.
-  [ "$(od -An -tx1 -N4 "$f" | tr -d ' \n')" = "68c6b073" ] || {
-    echo "compile-qfasl: $f does not begin as a QFASL file" >&2
-    exit 1
-  }
-  cp "$f" "$out/$n.qfasl"
+  # shellcheck disable=SC2046 # the work directory's paths have no spaces
+  run=$({
+    load_compiled
+    echo '(with-open-file (log "OZ: //download//compile.log" (quote :direction) (quote :output))'
+    echo '  (let ((standard-output log) (error-output log))'
+    echo "    (compiler:qc-file \"OZ: //upload//$n.lisp\" \"OZ: //download//$n.qfasl\")))"
+  } | guest "compile-$n" 150000000 -u "$REPO/lisp/$n.lisp" $(upload_compiled))
+  log=$run/download/compile.log
+  [ -f "$log" ] || fail "no compile.log for $n.lisp; see $run/screen.png"
+  cat "$log"; echo
+  ! grep -q 'Error' "$log" || fail "the compiler reported errors; see $log"
+  check_qfasl "$run/download/$n.qfasl"
+  cp "$run/download/$n.qfasl" "$work/qfasl/$n.qfasl"
+  compiled="$compiled $n"
 done
-(cd "$REPO/lisp" && for n in $names; do shasum -a 256 "$n.lisp"; done) > "$out/SOURCES.sha256"
-grep '^stop' "$run/lm.out" || true
-echo "$run"
+
+# Then the front pictures, read with the compiled program and saved
+# with FRONT-SAVE, and their digests (tools/front-digest.lisp).
+# shellcheck disable=SC2046
+saved=$({
+  load_compiled
+  echo '(front-load "OZ: //upload//front.pic")'
+  echo '(front-save "OZ: //download//front.qfasl")'
+  echo '(load "OZ: //upload//front-digest.lisp")'
+  echo '(front-digest-write "OZ: //download//front-saved.text")'
+} | guest save-front 100000000 -u "$front" -u "$REPO/tools/front-digest.lisp" $(upload_compiled))
+check_qfasl "$saved/download/front.qfasl"
+[ -f "$saved/download/front-saved.text" ] || fail "no front digests; see $saved/screen.png"
+cp "$saved/download/front.qfasl" "$work/qfasl/front.qfasl"
+
+# Last, the game's load as the page does it, doom.lisp without its last
+# form (DOOM-MAIN), from the QFASL files alone, timed by the guest's
+# clock, which counts macroinstructions. What it prints goes to a log,
+# which must hold no warning of a stale macro, and its front pictures
+# must have the digests of those saved.
+[ "$(tail -n 1 "$REPO/lisp/doom.lisp")" = "(doom-main)" ] || fail "lisp/doom.lisp does not end in (doom-main)"
+sed '$d' "$REPO/lisp/doom.lisp" > "$work/game-load.lisp"
+# shellcheck disable=SC2046
+again=$({
+  echo '(defvar *load-start* (time:microsecond-time))'
+  echo '(with-open-file (log "OZ: //download//load.log" (quote :direction) (quote :output))'
+  echo '  (let ((standard-output log) (error-output log))'
+  echo '    (load "OZ: //upload//game-load.lisp")))'
+  echo '(defvar *load-took* (- (time:microsecond-time) *load-start*))'
+  echo '(with-open-file (s "OZ: //download//load.text" (quote :direction) (quote :output))'
+  echo '  (print *load-took* s))'
+  echo '(load "OZ: //upload//front-digest.lisp")'
+  echo '(front-digest-write "OZ: //download//front-loaded.text")'
+} | (compiled="$compiled front"
+     guest check-load 60000000 -u "$work/game-load.lisp" -u "$REPO/tools/front-digest.lisp" $(upload_compiled)))
+[ -f "$again/download/front-loaded.text" ] || fail "the QFASL files did not load; see $again/screen.png"
+cat "$again/download/load.log"; echo
+! grep -q 'different version of macro' "$again/download/load.log" ||
+  fail "a QFASL file was compiled with a stale macro; see $again/download/load.log"
+cmp -s "$saved/download/front-saved.text" "$again/download/front-loaded.text" || {
+  diff "$saved/download/front-saved.text" "$again/download/front-loaded.text" >&2 || true
+  fail "front.qfasl does not restore the front pictures"
+}
+echo "load from QFASL: $(tr -dc '0-9' < "$again/download/load.text") macroinstructions"
+
+mkdir -p "$out"
+cp "$work/qfasl/"*.qfasl "$out/"
+{
+  (cd "$REPO/lisp" && for n in $names; do shasum -a 256 "$n.lisp"; done)
+  echo "$(shasum -a 256 < "$front" | cut -d ' ' -f 1)  front.pic"
+} > "$out/SOURCES.sha256"
+echo "$work"

@@ -46,7 +46,8 @@ and for the Freedoom levels' BSD-3-Clause licence).
 | `tools/events.mjs` | writes the key-event log `run-on-lispm` replays |
 | `tools/check-play` | plays E1M1 headless: a walk, a wall, a closed and an opened door, a fight; checks where the player stops, that a monster dies and that monsters hurt, and saves the views |
 | `tools/check-front` | runs the title, the menus, a new game, a pickup message, E1M1's exit, the intermission and E1M2 headless; checks the map, skill and message each ends on, and saves the screens |
-| `tools/compile-qfasl` | compiles the files `doom.lisp` loads to QFASL files on the emulated machine, headless |
+| `tools/compile-qfasl` | compiles the files `doom.lisp` loads to QFASL files on the emulated machine, headless, and saves the front pictures as they load to `front.qfasl` |
+| `tools/front-digest.lisp` | digests of the front pictures' state, with which `compile-qfasl` checks that `front.qfasl` restores it |
 | `tools/web-bundle` | gathers the files the webcadr page serves to play Doom with one click |
 | `docs/front.md` | the title, the menus, skills, messages, exits and the intermission |
 | `docs/stage1.md` | what the speed and input tests found |
@@ -203,21 +204,31 @@ On the webcadr page (it starts at the Listener, logged in):
 
 `doom.lisp` loads each program file without a type, and System 100's
 `load` opens `NAME.qfasl` when there is one and `NAME.lisp` otherwise.
-`tools/compile-qfasl QFASLDIR` compiles the program once, headless:
-the guest compiles each file in `doom.lisp`'s order with
-`compiler:qc-file` into `OZ: /download/` and loads its source before
-compiling the next, and the tool keeps the QFASL files with
-`SOURCES.sha256`, the digests of the sources compiled. Uploading the
-QFASL files beside the sources skips reading and compiling the sources:
-the program loads in about 6 million macroinstructions instead of 74
-million. Reading `front.pic` (`front-load`) takes about 58 million more
-either way, so the whole load takes about 64 million instead of 132.
+`tools/compile-qfasl FRONT QFASLDIR` compiles the program once,
+headless: the guest compiles each file in `doom.lisp`'s order with
+`compiler:qc-file`, each in a run of its own that first loads the QFASL
+files of those before it, so that each compiles against the macros the
+page will load. Then it reads FRONT (a `front.pic`) with the compiled
+program and saves the pictures as `front-load` leaves them, bit arrays
+and all, to `front.qfasl` (`front-save`). A last run loads the game
+from the QFASL files alone as the page does, checks that no file was
+compiled with a different version of a macro and that `front.qfasl`
+restores every bit, and prints the load's cost. The tool keeps the
+QFASL files with `SOURCES.sha256`, the digests of the sources compiled
+and of FRONT. Uploading the QFASL files beside the sources skips reading
+and compiling the sources and reading `front.pic`: the program loads in
+about 6 million macroinstructions instead of 74 million, and the
+pictures in about 3 million instead of 58, so the whole load takes
+about 8.5 million instead of 132. `doom.lisp` loads the pictures with
+`front-restore`, from `front.qfasl` when it is uploaded and `front.pic`
+otherwise.
 
 `tools/web-bundle MAP SPR QFASLDIR OUTDIR` gathers the same files,
 `doom.lisp`, the files it loads (each program file's QFASL file from
 QFASLDIR, refused unless `SOURCES.sha256` matches the source in `lisp/`,
-and its `.lisp` source; `front.pic` from beside MAP), E1M1's MAP and
-SPR, the later maps' `e1mN.map` and `e1mN.spr` found beside MAP,
+and its `.lisp` source; `front.pic` from beside MAP, and `front.qfasl`
+from QFASLDIR, refused unless it was made from that `front.pic`), E1M1's
+MAP and SPR, the later maps' `e1mN.map` and `e1mN.spr` found beside MAP,
 `NOTICE` and `COPYING`, into OUTDIR; a webcadr
 build given that directory as `LM_DOOM` offers Doom under Demos, where
 one click uploads the files and types the `load`.

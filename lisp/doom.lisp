@@ -15,7 +15,9 @@
 ;;; Each file is loaded without a type: System 100's LOAD opens
 ;;; NAME.qfasl when there is one and NAME.lisp otherwise. Uploading the
 ;;; QFASL files tools/compile-qfasl makes, as the webcadr page does,
-;;; skips reading and compiling the sources.
+;;; skips reading and compiling the sources; uploading its front.qfasl,
+;;; the pictures of front.pic as FRONT-LOAD leaves them, skips reading
+;;; front.pic (FRONT-RESTORE).
 
 (load "OZ: //upload//render")
 (load "OZ: //upload//world")
@@ -24,5 +26,5 @@
 (load "OZ: //upload//play")
 (load "OZ: //upload//menu")
 (load "OZ: //upload//level")
-(front-load "OZ: //upload//front.pic")
+(front-restore "OZ: //upload//front.qfasl" "OZ: //upload//front.pic")
 (doom-main)

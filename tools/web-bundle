@@ -9,14 +9,16 @@
 # one click: lisp/doom.lisp, every file it loads from OZ: /upload/ (for
 # each program file NAME it loads without a type, NAME.qfasl from
 # QFASLDIR, as tools/compile-qfasl made it, and NAME.lisp from lisp/, its
-# source; front.pic from beside MAP), E1M1's map and
+# source; front.pic from beside MAP, and front.qfasl, its pictures as
+# compile-qfasl saved them, from QFASLDIR), E1M1's map and
 # sprite files MAP and SPR, the later maps' e1mN.map and e1mN.spr found
 # beside MAP (as tools/wad2front, tools/wad2map and tools/wad2sprites
 # made them with --notice), and NOTICE and COPYING. The program's file
 # names come from doom.lisp itself, and QFASLDIR's SOURCES.sha256 must
-# give each NAME.lisp's digest as it is in lisp/, so that no QFASL file
-# is older than its source. Every converted file must carry Freedoom's
-# notice, since the page serves it. OUTDIR must
+# give each NAME.lisp's digest as it is in lisp/, and front.pic's as it
+# is beside MAP, so that no QFASL file is older than its source. Every
+# converted file, front.qfasl too, must carry Freedoom's notice, since
+# the page serves it. OUTDIR must
 # be new or empty, so that it holds nothing else for the page to serve.
 
 require "digest"
@@ -52,7 +54,9 @@ fail_with("MAP must be a .map file and SPR a .spr file") unless File.extname(map
 dir = File.dirname(map)
 later = (2..9).map { |n| %w[map spr].to_h { [".#{_1}", File.join(dir, "e1m#{n}.#{_1}")] } }
               .select { |pair| pair.values.all? { File.file?(_1) } }
-data = { "front.pic" => File.join(dir, "front.pic"), "e1m1.map" => map, "e1m1.spr" => spr }
+front = File.join(dir, "front.pic")
+data = { "front.pic" => front, "front.qfasl" => File.join(qfasl_dir, "front.qfasl"),
+         "e1m1.map" => map, "e1m1.spr" => spr }
        .merge(later.flat_map(&:values).to_h { [File.basename(_1), _1] })
 data.each_value do |path|
   fail_with("#{path}: no such file") unless File.file?(path)
@@ -61,6 +65,8 @@ end
 
 names = uploads(File.read(File.join(ROOT, "lisp", ENTRY)))
 compiled = compiled_sources(qfasl_dir)
+fail_with("#{data["front.qfasl"]} was not made from #{front} (tools/compile-qfasl)") unless
+  compiled["front.pic"] == Digest::SHA256.file(front).hexdigest
 # A name without a type is a program file: its QFASL file and its source.
 sources = names.flat_map do |name|
   next [[name, data[name]]] if data.key?(name)

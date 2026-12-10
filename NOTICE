@@ -32,7 +32,9 @@ Contributors to the Freedoom project, used under its BSD-3-Clause
 licence. tools/wad2map, tools/wad2sprites and tools/wad2front convert
 them (the sprites to scaled outlines, the faces and the title to
 dithered dots, the words and the font to one-bit pictures) into files
-that are not part of this repository; each converted file carries Freedoom's copyright notice and licence
+that are not part of this repository, and tools/compile-qfasl saves the
+front end's pictures as the guest loads them to front.qfasl; each
+converted file carries Freedoom's copyright notice and licence
 text with it (COPYING.txt of the release zip, at the end of this
 file). The animation docs/images/play.gif and the screenshots
 docs/images/e1m1-fight.avif and docs/images/menu.avif show such converted pictures and Freedoom's E1M1,
