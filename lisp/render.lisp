@@ -391,6 +391,9 @@ topfrac and topstep)."
 more than a row from one column to the next."
   `(> (abs ,step) 1024))
 
+;;; STORE-WALL-RANGE's lean loop writes the clips this loop would for a
+;;; range whose decisions do not change; its entry conditions follow the
+;;; clip rules here, and change with them.
 (defmacro window-columns (top bottom shallow)
   "STORE-WALL-RANGE's column loop for a two-sided seg, open coded for one
 kind of its top and its bottom: TOP is NIL (no ceiling edge), EDGE or
@@ -459,6 +462,27 @@ solidsegs covers them once the seg is drawn."
          (bottom-edge (window-columns nil edge ,shallow))
          (t (window-columns nil nil ,shallow))))
 
+(defmacro lean-window-loop (write-c write-f bounds)
+  "STORE-WALL-RANGE's lean loop, for a solid or a two-sided seg: step X
+from its column to LAST, stopping at the first column whose clips leave
+the bounds; write the ceiling clip from the row sum E1 (step S1) when
+WRITE-C, the floor clip from E2 (step S2) when WRITE-F. The bounds, set
+by STORE-WALL-RANGE: a ceiling clip below CL and a floor clip above FL
+(the open lines' least and greatest rows); with BOUNDS ALL also a
+ceiling clip at or below NCL (the greatest row of the top line taken as
+above the clip) and a floor clip at or above MID (the least row of the
+bottom line taken as below it). BOUNDS OPEN leaves NCL and MID out when
+no line set them. Uses STORE-WALL-RANGE's locals X LAST CCLIP FCLIP CL
+FL NCL MID A B E1 S1 E2 S2."
+  `(do () ((> x last))
+     ,(if (eq bounds 'open)
+          '(if (or (>= (aref cclip x) cl) (<= (aref fclip x) fl)) (return nil))
+          '(progn (setq a (aref cclip x) b (aref fclip x))
+                  (if (or (>= a cl) (< a ncl) (<= b fl) (> b mid)) (return nil))))
+     ,@(if write-c '((aset (ash e1 -10) cclip x) (setq e1 (+ e1 s1))))
+     ,@(if write-f '((aset (ash e2 -10) fclip x) (setq e2 (+ e2 s2))))
+     (setq x (1+ x))))
+
 (defcompiled store-wall-range (first last)
   "R_StoreWallRange and R_RenderSegLoop: draw the current seg's edges over
 columns FIRST to LAST where they lie in each column's open rows, then
@@ -478,7 +502,22 @@ ceiling's edge rounded down into the open rows, the floor's rounded up),
 HY and LY the upper wall's bottom and the lower wall's top. Where the
 front ceiling or floor has no edge, TY and BY give the row above it or
 below it instead: the rows a column keeps closed, where an edge would
-close its own row too."
+close its own row too.
+
+Before the column loop, a lean loop takes most ranges. When no edge is
+steep and the range has two columns or more, the first column's state
+is taken for the range's: each edge's line open there (its row strictly
+between the clips), the top line at or above the ceiling clip, the
+bottom line at or below the floor clip; any other state goes to the
+column loop. The lines' rows at the range's two ends bound their rows
+in every column between, and with an upper or lower wall the lines
+keep their order by a whole row at both ends, so that the new clips
+are the plain ones. A column of the lean loop then only tests its
+clips against those bounds and writes the new clips from the running
+row sums. If every column passes, each open edge is drawn as one line
+over the range. The first column that fails hands over: the row sums
+step on to it, each open edge's run is taken as begun at FIRST, and the
+column loop does the rest, so the result is the column loop's."
   (let* ((seg *seg*) (solid *seg-solid*)
          (front (aref *seg-front* seg)) (back (aref *seg-back* seg))
          (bc (if (minusp back) 0 (aref *sector-ceiling* back)))
@@ -504,7 +543,8 @@ close its own row too."
          (pt 0) (ts -1) (tr 0) (pb 0) (bs -1) (br 0)
          (ph 0) (hs -1) (hr 0) (pl 0) (ls -1) (lr 0)
          ;; The column loops' variables (see WINDOW-COLUMNS).
-         (x first) (cl 0) (fl 0) (yt 0) (yb 0) (yh 0) (yl 0) (ncl 0) (mid 0) (o 0))
+         (x first) (cl 0) (fl 0) (yt 0) (yb 0) (yh 0) (yl 0) (ncl 0) (mid 0) (o 0)
+         (a 0) (b 0) (fast nil) (tk nil) (bk nil) (e1 0) (s1 0) (e2 0) (s2 0) (wc nil) (wf nil))
     (if upper (setq hy (edge-rows bc first) hstep *edge-step* hsteep (steep hstep)))
     (if lower (setq ly (+ (edge-rows bf first) 1023) lstep *edge-step* lsteep (steep lstep)))
     (setq ty (+ ty (if top-edge 1023 -1)) by (if bottom-edge by (+ by 1024)))
@@ -513,9 +553,96 @@ close its own row too."
     ;; open rows narrow; their rows are those of column FIRST stepped on.
     (if (and (= first *sx1*) (not *clipped1*) (not (zerop (logand ends 1)))) (end-posts first))
     (if (and (= last (1- *sx2*)) (not *clipped2*) (not (zerop (logand ends 2)))) (end-posts last))
-    (if solid
-        (if (or tsteep bsteep) (solid-columns nil) (solid-columns t))
-        (if (or tsteep bsteep hsteep lsteep) (window-kinds nil) (window-kinds t)))
+    (setq o (- last first))
+    (setq fast
+          (and (not tsteep) (not bsteep) (not hsteep) (not lsteep) (plusp o)
+               (progn
+                 ;; A B: the first column's clips. CL FL: the least and
+                 ;; greatest row of the lines taken as open. NCL: the
+                 ;; ceiling line's greatest row when it is above the clip.
+                 ;; MID: the floor line's least row when it is below.
+                 ;; Each starts past any row, so that a bound no line
+                 ;; sets never fails a column: then NCL and MID stay
+                 ;; at -100000 and 100000, and only CL and FL are tested.
+                 ;; YT YB YH YL: each line's row at LAST.
+                 (setq a (aref cclip first) b (aref fclip first)
+                       yt (ash (+ ty (* tstep o)) -10) yb (ash (+ by (* bstep o)) -10)
+                       cl 100000 fl -100000 ncl -100000 mid 100000)
+                 t)
+               (cond ((and (> pt a) (< pt b)) (setq tk t cl (min pt yt) fl (max pt yt)) t)
+                     ((<= pt a) (setq ncl (max pt yt)) t))
+               (cond ((and (> pb a) (< pb b)) (setq bk t cl (min cl pb yb) fl (max fl pb yb)) t)
+                     ((>= pb b) (setq mid (min pb yb)) t))
+               (or (not upper)
+                   (progn (setq yh (ash (+ hy (* hstep o)) -10))
+                          (and (> ph a) (< ph b)
+                               ;; The upper wall's line below the top line,
+                               ;; so the new ceiling clip is the former's
+                               ;; (a whole row: more than YH >= YT needs).
+                               (or (not tk)
+                                   (and (>= (- hy ty) 1024)
+                                        (>= (- (+ hy (* hstep o)) (+ ty (* tstep o))) 1024)))
+                               (progn (setq cl (min cl ph yh) fl (max fl ph yh)) t))))
+               (or (not lower)
+                   (progn (setq yl (ash (+ ly (* lstep o)) -10))
+                          (and (> pl a) (< pl b)
+                               ;; The lower wall's line above the bottom
+                               ;; line, so the new floor clip is the
+                               ;; former's: YL <= YB.
+                               (or (not bk)
+                                   (and (>= by ly) (>= (+ by (* bstep o)) (+ ly (* lstep o)))))
+                               ;; ... and a whole row below the line that
+                               ;; sets the new ceiling clip (the upper
+                               ;; wall's, else the open top line's): the
+                               ;; column loop needs YL > the new clip.
+                               (cond (upper (and (>= (- ly hy) 1024)
+                                                 (>= (- (+ ly (* lstep o)) (+ hy (* hstep o))) 1024)))
+                                     (tk (and (>= (- ly ty) 1024)
+                                              (>= (- (+ ly (* lstep o)) (+ ty (* tstep o))) 1024)))
+                                     (t t))
+                               (progn (setq cl (min cl pl yl) fl (max fl pl yl)) t))))))
+    ;; The lean loop: X runs on while each column's clips stay in the
+    ;; bounds. A solid seg writes no clips (solidsegs covers its
+    ;; columns); a two-sided one writes the ceiling clip from the upper
+    ;; wall's line, or the top line when it is open, and the floor clip
+    ;; likewise.
+    (when fast
+      (cond (solid
+             (if (and (= ncl -100000) (= mid 100000))
+                 (lean-window-loop nil nil open)
+                 (lean-window-loop nil nil all)))
+            (t
+             (setq wc (or upper tk) wf (or lower bk))
+             (if upper (setq e1 hy s1 hstep) (setq e1 ty s1 tstep))
+             (if lower (setq e2 ly s2 lstep) (setq e2 by s2 bstep))
+             (cond ((and wc wf)
+                    (if (and (= ncl -100000) (= mid 100000))
+                        (lean-window-loop t t open)
+                        (lean-window-loop t t all)))
+                   (wc (lean-window-loop t nil all))
+                   (wf (lean-window-loop nil t all))
+                   (t (lean-window-loop nil nil all)))))
+      (cond ((> x last)
+             (if (and tk top-edge) (draw-edge first pt last yt))
+             (if (and bk bottom-edge) (draw-edge first pb last yb))
+             (if upper (draw-edge first ph last yh))
+             (if lower (draw-edge first pl last yl)))
+            (t
+             ;; Column X differs: the column loop goes on from it, each
+             ;; open edge's run begun at FIRST.
+             (setq fast nil)
+             (when (> x first)
+               (setq o (- x first))
+               (setq ty (+ ty (* tstep o)) by (+ by (* bstep o))
+                     hy (+ hy (* hstep o)) ly (+ ly (* lstep o)))
+               (if (and tk top-edge) (setq ts first tr pt))
+               (if (and bk bottom-edge) (setq bs first br pb))
+               (if upper (setq hs first hr ph))
+               (if lower (setq ls first lr pl))))))
+    (if (not fast)
+        (if solid
+            (if (or tsteep bsteep) (solid-columns nil) (solid-columns t))
+            (if (or tsteep bsteep hsteep lsteep) (window-kinds nil) (window-kinds t))))
     (edge-end ts tr last (ash (- ty tstep) -10)) (edge-end bs br last (ash (- by bstep) -10))
     (edge-end hs hr last (ash (- hy hstep) -10)) (edge-end ls lr last (ash (- ly lstep) -10))))
 

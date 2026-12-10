@@ -50,8 +50,8 @@ out=$(mktemp -d "$SCRATCH/check-play.XXXXXX")
 
 # Each check: where doom-play starts (empty: player 1's start; else X Y
 # DEGREES) and the keys. Loading, compiling, loading the sprites
-# and setting up play take about 68 million boundaries; the keys start
-# 69 million after the form is typed. A frame takes more than the 8
+# and setting up play take about 73 million boundaries; the keys start
+# 74 million after the form is typed. A frame takes more than the 8
 # tics a frame may run (docs/play.md, "The game clock"), so the game
 # runs at about half the deterministic clock's pace: the holds and
 # waits allow for that. The fight and hurt checks also check that
@@ -83,7 +83,7 @@ play() {
   # shellcheck disable=SC2086
   tools/run-on-lispm -u lisp/world.lisp -u lisp/things.lisp -u lisp/sprites.lisp -u lisp/play.lisp \
     -u "$map" -u "$sprites" \
-    -k @wait=101000000 $2 -b "$3" -o "$4" lisp/render.lisp "$form"
+    -k @wait=106000000 $2 -b "$3" -o "$4" lisp/render.lisp "$form"
 }
 set -f
 checks="walk wall closed open door fight hurt"

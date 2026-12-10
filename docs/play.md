@@ -284,8 +284,14 @@ with its things and the pistol (`doom-view-frames`, everything loaded):
 | as below, 256 columns, 240 rows | 4 855 000 | 11.5 frames a second |
 | 288 rows (Doom's full-screen view) | 4 925 000 | 11.3 frames a second |
 | 300 rows, for comparison | 4 939 000 | 11.3 frames a second |
+| 288 rows, measured over 40 frames without interrupts | 5 006 000 | 11.1 frames a second |
+| the same with the walk, things and lean loop of `docs/renderer-plan.md` (steps 1 to 3) | 4 532 000 | 12.3 frames a second |
 
-The three last rows were measured together, on the map and sprite
+The two last rows were measured over 40 frames against none, the
+frames inside `without-interrupts` so that no other process runs among
+them, which is how `docs/renderer-plan.md` measures; the same view costs
+more that way than over 10 frames. The three rows before them were
+measured together, on the map and sprite
 files of one conversion; an earlier conversion gave 4 949 000 for the
 240 rows. A row more costs about 1 500 microinstructions: clearing and
 copying the buffer grow with its area, and only the nearest floor and

@@ -1,17 +1,18 @@
 # Renderer plan: a cheaper frame
 
-The start view of E1M1 with its things and the pistol costs 4 940 000
-microinstructions a frame, 11.3 frames a second at 10 times a CADR. The
+The start view of E1M1 with its things and the pistol costs 4 532 000
+microinstructions a frame, 12.3 frames a second at 10 times a CADR. The
 aim is 15 frames a second there, 3 700 000 a frame. This note says where
 a frame goes, what each idea tried is worth, and in which order to build
 the ones that pay.
 
-In short: three steps were built as prototypes and measured together at
-4 363 000 (12.7 frames a second), the same view pixel for pixel. Three
-more are estimated to bring a frame to about 4.0 million (14 frames a
-second). No change that keeps the picture was found for the rest: 15
-frames a second needs a smaller view or wider columns, which is a
-decision about the picture and is set out at the end.
+In short: the renderer has the first three steps of the plan (the walk,
+things on the view, the lean loop in `store-wall-range`), which take a
+frame from 5 006 000 to 4 532 000 and draw the same views pixel for
+pixel. Three more are estimated to bring a frame to about 4.15 million
+(13.4 frames a second). No change that keeps the picture was found for
+the rest: 15 frames a second needs a smaller view or wider columns,
+which is a decision about the picture and is set out at the end.
 
 ## How the numbers were taken
 
@@ -37,9 +38,17 @@ about once a second (the who-line is the likely one) falls inside one
 run's frames and outside another's. Measure cheap views over 40 frames or
 more.
 
+Steps 1 to 3 were measured over 40 frames with the frames inside
+`without-interrupts`, `(without-interrupts (doom-view-frames 40 t))`
+against the same with 0, so that no other process runs among them. That
+way the start view before the steps costs 5 006 000 (218 900
+macroinstructions); the figures in "Where a frame goes" and "What was
+tried", taken the first way, start from 4 940 000.
+
 ## Where a frame goes
 
-The start view, things and pistol on, 256 columns and 288 rows:
+The start view, things and pistol on, 256 columns and 288 rows, on the
+renderer before steps 1 to 3 (the profile the plan was made from):
 
 | Part | Microinstructions |
 | --- | --- |
@@ -157,7 +166,7 @@ Measured on the start view; each kept the view pixel for pixel.
 
 | Change | A frame | Saved |
 | --- | --- | --- |
-| as it stands | 4 939 000 | |
+| before these changes | 4 939 000 | |
 | the walk: back child by iteration, `add-line` open coded behind the back-face test, `//` for `truncate` | 4 777 000 | 162 000 |
 | and `check-bbox` picking its corners by comparing | 4 684 000 | 255 000 |
 | things: a thing wholly behind one solid range skipped; clips copied by `copy-array-portion` | 4 744 000 | 195 000 |
@@ -211,34 +220,37 @@ open), the view's rows compared pixel for pixel with the tree before the
 step; then `tools/check-play`. The gain is measured as above, cheap views
 over 40 frames.
 
-### 1. The walk
+Steps 1 to 3 are in the renderer; their sections say what it does.
+
+### 1. The walk (built)
 
 `render-bsp-node` loops into the back child instead of calling itself,
-and the subsector's loop holds `add-line`'s body with the back-face test
-first, so a seg facing away costs no call. `check-bbox` reads the box's
-four sides once and picks the two corners by comparing the viewer with
-them, eight cases, instead of indexing `*checkcoord*`. Every `truncate`
-in `render.lisp` becomes `//`: all its operands are integers.
+and `add-line` is a macro its subsector loop holds, with the back-face
+test first, so a seg facing away costs no call. `check-bbox` reads the
+box's four sides once and picks the two corners by comparing the viewer
+with them, eight cases and the viewer inside, in place of Doom's
+`checkcoord` table; the nine cases were checked against the table one
+by one. `render.lisp` divides with `//` wherever its operands are
+integers, which is everywhere but `doom-place`'s turn.
 
-Measured: 255 000. Risk: low. The corner table is easy to get wrong and
-the picture check may not show it; compare old and new `check-bbox`
-call by call over the check's views before removing the old one.
+Measured: 223 000 (5 006 000 to 4 783 000), 3 500 macroinstructions.
 
-### 2. Things on the view
+### 2. Things on the view (built)
 
 `project-sprite` skips a thing whose columns one solid range already
 covers (`find-post` at its first column): it would have been listed and
 then drawn nothing. The columns' clips are copied by two
-`copy-array-portion` calls and the 1 added and taken at use.
+`copy-array-portion` calls as they stand, and `draw-vissprite` adds and
+takes the 1. Skipped things do not count against the 64 vissprites or
+the clip pool, so a view that reaches a limit shows things Doom would
+drop (`docs/play.md` says so).
 
-Measured: 195 000. Risk: low. One difference to state in `docs/play.md`:
-skipped things no longer count against the 64 vissprites, so a view that
-reached the limit shows things it used to drop.
+Measured: 176 000 (to 4 607 000), 7 500 macroinstructions.
 
-### 3. The lean loop in `store-wall-range`
+### 3. The lean loop in `store-wall-range` (built)
 
 When no edge of the call is steep and the range has two columns or more,
-take the first column's decisions as the range's: each line is open
+the first column's decisions are taken as the range's: each line is open
 (its row strictly between the clips), or the ceiling's line is at or
 above the ceiling clip, or the floor's at or below the floor clip. Any
 other state goes to the column loop. From the lines' rows at the two
@@ -258,13 +270,18 @@ are stepped on to it and each open edge's run is marked as begun at the
 first column. The column loop then finishes the range, so the result is
 the column loop's by construction. Nothing is kept between calls.
 
-Measured: 171 000 (in the scan-first variant 54 of the 96 calls and 717
-of the 1 117 columns took the fast way). Risk: medium. The order
-conditions for upper and lower walls and the hand-over are the delicate
-parts; the check's views must include stairs and a door seen through a
-window.
+Measured: 75 000 (to 4 532 000), 10 700 macroinstructions; the
+prototype, measured alone the first way, gave 171 000. (In the
+scan-first variant 54 of the 96 calls and 717 of the 1 117 columns took
+the fast way.) The order conditions for upper and lower walls and the
+hand-over are the delicate parts: `window-columns` and the lean loop's
+entry conditions change together.
 
-Steps 1 to 3 together measured 4 363 000: 12.7 frames a second.
+Steps 1 to 3 together: 4 532 000, 474 000 less, 12.3 frames a second.
+Each step drew the six views of the check (the start, turned 90 and 180
+degrees, the fight's view, and in front of the first door closed and
+open) as the tree before it, and the same hash of the view at 109 views
+(nine places, every 30 degrees).
 
 ### 4. Thing lists kept between frames
 
@@ -307,11 +324,11 @@ subsector reached today must still be reached).
 
 | After step | A frame | Frames a second at 10 times a CADR |
 | --- | --- | --- |
-| as it stands | 4 940 000 | 11.3 |
-| 3 (measured together) | 4 363 000 | 12.7 |
-| 4 | about 4 250 000 | 13.1 |
-| 5 | about 4 150 000 | 13.4 |
-| 6 | about 3 980 000 | 14.0 |
+| before step 1 | 5 006 000 | 11.1 |
+| 3 (as built) | 4 532 000 | 12.3 |
+| 4 | about 4 420 000 | 12.6 |
+| 5 | about 4 320 000 | 12.9 |
+| 6 | about 4 150 000 | 13.4 |
 
 ## Reaching 15
 
@@ -323,11 +340,14 @@ estimated from `docs/play.md`: the step from 384 to 256 columns saved
 and a row costs 1 500.
 
 * **Columns of 4 screen pixels.** 192 columns over the same view save
-  about 300 000 to 350 000: 3.65 million, 15 frames a second, with
+  about 300 000 to 350 000: 3.8 million, 14.6 frames a second, with
   coarser edges.
 * **A screen size setting, as Doom has.** At seven eighths (224 columns,
-  252 rows) about 200 000: 3.8 million, 14.7 frames a second. At three
-  quarters (192 columns, 216 rows) about 400 000: 3.6 million, 15.5. The
-  full view stays available.
+  252 rows) about 200 000: 3.95 million, 14.1 frames a second. At three
+  quarters (192 columns, 216 rows) about 400 000: 3.75 million, 14.8.
+  The full view stays available.
+
+Either alone falls just short of 15 after step 6; the two together, or
+either with a part of the work left above, reach it.
 
 Either is the owner's choice, not a step of this plan.
