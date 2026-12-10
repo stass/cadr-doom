@@ -136,8 +136,8 @@ coded; PROJECT-CLIPPED does the rest."
      (if (and (>= z1 *near*) (>= z2 *near*)
               (<= r1 z1) (>= r1 (- z1)) (<= r2 z2) (>= r2 (- z2)))
          (progn
-           (setq *sx1* (+ *center-x* (truncate (* r1 *focal-x*) z1))
-                 *sx2* (+ *center-x* (truncate (* r2 *focal-x*) z2))
+           (setq *sx1* (+ *center-x* (// (* r1 *focal-x*) z1))
+                 *sx2* (+ *center-x* (// (* r2 *focal-x*) z2))
                  *tz1* z1 *tz2* z2 *clipped1* nil *clipped2* nil)
            t)
          (project-clipped z1 r1 z2 r2 ,box))))
@@ -146,8 +146,8 @@ coded; PROJECT-CLIPPED does the rest."
   "PROJECT-LINE for a line not wholly in view."
   (let* ((near *near*) (cut1 (< z1 near)) (cut2 (< z2 near)))
     (cond ((and cut1 cut2))  ; wholly behind: culled below
-          (cut1 (setq r1 (+ r1 (truncate (* (- r2 r1) (- near z1)) (- z2 z1))) z1 near))
-          (cut2 (setq r2 (+ r2 (truncate (* (- r1 r2) (- near z2)) (- z1 z2))) z2 near)))
+          (cut1 (setq r1 (+ r1 (// (* (- r2 r1) (- near z1)) (- z2 z1))) z1 near))
+          (cut2 (setq r2 (+ r2 (// (* (- r1 r2) (- near z2)) (- z1 z2))) z2 near)))
     ;; L and G: how far each end is inside the left and right edges.
     (let ((l1 (+ z1 r1)) (l2 (+ z2 r2)) (g1 (- z1 r1)) (g2 (- z2 r2))
           (side1 nil) (side2 nil) (cz1 z1) (cz2 z2))
@@ -163,15 +163,15 @@ coded; PROJECT-CLIPPED does the rest."
             ;; An end outside an edge moves along the line onto it. Box
             ;; mode needs only the columns, so it keeps the depth.
             (setq *sx1* (cond ((and box cut1) -1)
-                              ((minusp l1) (setq side1 t cz1 (if box z1 (+ z1 (truncate (* (- z2 z1) l1) (- l1 l2))))) 0)
-                              ((minusp g1) (setq side1 t cz1 (if box z1 (+ z1 (truncate (* (- z2 z1) g1) (- g1 g2)))))
+                              ((minusp l1) (setq side1 t cz1 (if box z1 (+ z1 (// (* (- z2 z1) l1) (- l1 l2))))) 0)
+                              ((minusp g1) (setq side1 t cz1 (if box z1 (+ z1 (// (* (- z2 z1) g1) (- g1 g2)))))
                                *view-width*)
-                              (t (+ *center-x* (truncate (* r1 *focal-x*) z1))))
+                              (t (+ *center-x* (// (* r1 *focal-x*) z1))))
                   *sx2* (cond ((and box cut2) (1+ *view-width*))
-                              ((minusp l2) (setq side2 t cz2 (if box z2 (+ z2 (truncate (* (- z1 z2) l2) (- l2 l1))))) 0)
-                              ((minusp g2) (setq side2 t cz2 (if box z2 (+ z2 (truncate (* (- z1 z2) g2) (- g2 g1)))))
+                              ((minusp l2) (setq side2 t cz2 (if box z2 (+ z2 (// (* (- z1 z2) l2) (- l2 l1))))) 0)
+                              ((minusp g2) (setq side2 t cz2 (if box z2 (+ z2 (// (* (- z1 z2) g2) (- g2 g1)))))
                                *view-width*)
-                              (t (+ *center-x* (truncate (* r2 *focal-x*) z2))))
+                              (t (+ *center-x* (// (* r2 *focal-x*) z2))))
                   *tz1* cz1 *tz2* cz2
                   *clipped1* (or cut1 side1) *clipped2* (or cut2 side2))
             t)))))
@@ -365,9 +365,9 @@ a row."
         ;; fixnum, else the whole rows and the fraction apart (the same
         ;; quotient: truncation rounds both toward zero).
         (if (and (< n 16384) (> n -16384))
-            (truncate (ash n 10) tz)
-            (let ((q (truncate n tz)))
-              (+ (ash q 10) (truncate (ash (- n (* q tz)) 10) tz)))))))
+            (// (ash n 10) tz)
+            (let ((q (// n tz)))
+              (+ (ash q 10) (// (ash (- n (* q tz)) 10) tz)))))))
 
 (defmacro both-sky (front back)
   "True when sectors FRONT and BACK are both open to the sky."
@@ -382,7 +382,7 @@ so its row steps evenly between the seg's ends (R_StoreWallRange's
 topfrac and topstep)."
   (let* ((sx1 *sx1*) (vz *view-z*)
          (y1 (row-fraction height *tz1* vz)) (y2 (row-fraction height *tz2* vz))
-         (step (truncate (- y2 y1) (- *sx2* sx1))))
+         (step (// (- y2 y1) (- *sx2* sx1))))
     (setq *edge-step* step)
     (+ y1 (* step (- first sx1)))))
 
@@ -519,13 +519,16 @@ close its own row too."
     (edge-end ts tr last (ash (- ty tstep) -10)) (edge-end bs br last (ash (- by bstep) -10))
     (edge-end hs hr last (ash (- hy hstep) -10)) (edge-end ls lr last (ash (- ly lstep) -10))))
 
-(defcompiled add-line (seg)
+(defmacro add-line (seg)
   "R_AddLine: cull SEG when it faces away or shows nothing, project it,
 cull it when it misses the view, and clip it against the solid walls
-drawn so far."
-  (let ((x1 (aref *seg-x1* seg)) (y1 (aref *seg-y1* seg))
-        (x2 (aref *seg-x2* seg)) (y2 (aref *seg-y2* seg))
-        (vx *view-x*) (vy *view-y*))
+drawn so far. A macro: RENDER-BSP-NODE's loop over a subsector's segs
+holds it, so a seg facing away, about half of those offered, costs no
+call."
+  `(let* ((seg ,seg)
+          (x1 (aref *seg-x1* seg)) (y1 (aref *seg-y1* seg))
+          (x2 (aref *seg-x2* seg)) (y2 (aref *seg-y2* seg))
+          (vx *view-x*) (vy *view-y*))
     ;; A seg faces the viewer when the viewer is on its right (front)
     ;; side, as in POINT-ON-SIDE.
     (when (< (* (- x2 x1) (- vy y1)) (* (- y2 y1) (- vx x1)))
@@ -562,35 +565,37 @@ line, 1 if on the back."
              ((< (* (- y ny) ndx) (* ndy (- x nx))) 0)
              (t 1)))))
 
-;;; R_CheckBBox's table: for the viewer's position against a box (left,
-;;; inside or right by top, inside or bottom), the two corners that bound
-;;; the box as seen, as indexes into top, bottom, left, right.
-(defconst *checkcoord*
-  (fillarray (make-array 48)
-             '(3 0 2 1  3 0 2 0  3 1 2 0  0 0 0 0
-               2 0 2 1  0 0 0 0  3 1 3 0  0 0 0 0
-               2 0 3 1  2 1 3 1  2 1 3 0  0 0 0 0)))
-
 (defcompiled check-bbox (node side)
   "R_CheckBBox: could any of the box of NODE's child SIDE show between
 the solid walls drawn so far? The line between the two corners that
-bound the box as seen stands for the box."
+bound the box as seen stands for the box. The corners are Doom's
+checkcoord table's, picked by comparing the viewer with the box's
+sides: left of, between or right of the left and right sides, and
+above, between or below the top and bottom. The corners start as
+left-bottom and right-top, the viewer below and right of the box, and
+each other case changes those that differ."
   (let* ((bbox *node-bbox*) (box (+ (ash node 3) (ash side 2)))
          (vx *view-x*) (vy *view-y*)
-         (boxx (cond ((<= vx (aref bbox (+ box 2))) 0)
-                     ((< vx (aref bbox (+ box 3))) 1)
-                     (t 2)))
-         (boxy (cond ((>= vy (aref bbox box)) 0)
-                     ((> vy (aref bbox (+ box 1))) 1)
-                     (t 2)))
-         (k (ash (+ (ash boxy 2) boxx) 2))
-         (cc *checkcoord*))
-    (if (= k 20)  ; the viewer is inside the box
+         (top (aref bbox box)) (bottom (aref bbox (+ box 1)))
+         (left (aref bbox (+ box 2))) (right (aref bbox (+ box 3)))
+         (x1 left) (y1 bottom) (x2 right) (y2 top) (inside nil))
+    (cond ((<= vx left)
+           (cond ((>= vy top) (setq x1 right y1 top x2 left y2 bottom))
+                 ((> vy bottom) (setq y1 top x2 left y2 bottom))
+                 (t (setq y1 top y2 bottom))))
+          ((< vx right)
+           (cond ((>= vy top) (setq x1 right y1 top x2 left))
+                 ((> vy bottom) (setq inside t))
+                 (t (setq y2 bottom))))
+          (t
+           (cond ((>= vy top) (setq x1 right x2 left))
+                 ((> vy bottom) (setq x1 right)))))
+    (if inside
         t
-        (let* ((dx1 (- (aref bbox (+ box (aref cc k))) vx))
-               (dy1 (- (aref bbox (+ box (aref cc (+ k 1)))) vy))
-               (dx2 (- (aref bbox (+ box (aref cc (+ k 2)))) vx))
-               (dy2 (- (aref bbox (+ box (aref cc (+ k 3)))) vy))
+        (let* ((dx1 (- x1 vx))
+               (dy1 (- y1 vy))
+               (dx2 (- x2 vx))
+               (dy2 (- y2 vy))
                (z1 (view-depth dx1 dy1)) (z2 (view-depth dx2 dy2)))
           (if (and (< z1 *near*) (< z2 *near*))
               ;; Nearer than the near plane: visible unless clearly
@@ -608,21 +613,24 @@ bound the box as seen stands for the box."
 (defcompiled render-bsp-node (bspnum)
   "R_RenderBSPNode: draw the subtree BSPNUM front to back, skipping a
 back half whose box is hidden, and everything once the screen is full.
-A subsector's segs go to ADD-LINE in turn (R_Subsector)."
-  (cond ((screen-full))
-        ((minusp bspnum)
-         ;; ADD-SPRITES only for a subsector with things this frame.
-         (if (and *sprites* (= (aref *ss-things-frame* (- -1 bspnum)) *frame-number*))
-             (add-sprites (- -1 bspnum)))
-         (let ((first (aref *ssector-first* (- -1 bspnum))))
-           (do ((seg first (1+ seg))
-                (end (+ first (aref *ssector-count* (- -1 bspnum)))))
-               ((>= seg end))
-             (add-line seg))))
-        (t (let ((side (point-on-side *view-x* *view-y* bspnum)))
-             (render-bsp-node (aref *node-child* (+ bspnum bspnum side)))
-             (when (check-bbox bspnum (- 1 side))
-               (render-bsp-node (aref *node-child* (+ bspnum bspnum (- 1 side)))))))))
+A subsector's segs go to ADD-LINE in turn (R_Subsector). The front
+child is drawn by a call and the back child by going round the loop."
+  (do () (nil)
+    (cond ((screen-full) (return nil))
+          ((minusp bspnum)
+           (if (and *sprites* (= (aref *ss-things-frame* (- -1 bspnum)) *frame-number*))
+               (add-sprites (- -1 bspnum)))
+           (let ((first (aref *ssector-first* (- -1 bspnum))))
+             (do ((seg first (1+ seg))
+                  (end (+ first (aref *ssector-count* (- -1 bspnum)))))
+                 ((>= seg end))
+               (add-line seg)))
+           (return nil))
+          (t (let ((side (point-on-side *view-x* *view-y* bspnum)))
+               (render-bsp-node (aref *node-child* (+ bspnum bspnum side)))
+               (if (check-bbox bspnum (- 1 side))
+                   (setq bspnum (aref *node-child* (+ bspnum bspnum (- 1 side))))
+                   (return nil)))))))
 
 (defcompiled point-subsector (x y)
   "R_PointInSubsector: the subsector holding (X,Y)."
@@ -832,9 +840,9 @@ play window up."
                                           ':height (tv:sheet-inside-height tv:main-screen)
                                           ':borders nil ':label nil ':blinker-p nil
                                           ':save-bits t ':deexposed-typeout-action ':permit)))
-  (setq *view-left* (max 0 (truncate (- (tv:sheet-inside-width *play-window*)
+  (setq *view-left* (max 0 (// (- (tv:sheet-inside-width *play-window*)
                                         *screen-width*) 2))
-        *view-top* (max 0 (truncate (- (tv:sheet-inside-height *play-window*)
+        *view-top* (max 0 (// (- (tv:sheet-inside-height *play-window*)
                                        (* *view-height* *pixel*) *status-height*) 2)))
   (send terminal-io ':clear-input)
   (play-screen-on))
@@ -842,7 +850,7 @@ play window up."
 (defun doom-place (forward turn)
   "Put the viewer FORWARD map units ahead of player 1's start, turned
 TURN degrees to the left."
-  (let ((angle (logand (+ (truncate (* (third *player-start*) 4096) 360)
+  (let ((angle (logand (+ (// (* (third *player-start*) 4096) 360)
                           (truncate (* turn 4096) 360))
                        4095)))
     (set-view (+ (first *player-start*) (ash (* forward (aref *sine* (+ angle 1024))) -10))
